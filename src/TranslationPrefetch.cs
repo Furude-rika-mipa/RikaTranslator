@@ -31,7 +31,7 @@ public sealed partial class TranslationService
             providerId = provider?.Id, provider?.Revision, provider?.Model,
             from = First(game.SourceLanguage, data.Settings.SourceLanguage), to = First(game.TargetLanguage, data.Settings.TargetLanguage),
             data.Settings.Prompt, game.Context,
-            glossary = data.Glossary.Where(g => string.IsNullOrEmpty(g.GameId) || g.GameId == game.Id),
+            glossary = data.Glossary.Where(g => !g.AutoExtracted && (string.IsNullOrEmpty(g.GameId) || g.GameId == game.Id)),
             manual = data.Translations.Where(t => t.Manual && SameGame(t.GameId, game.Id))
                 .Select(t => new { t.Id, t.UpdatedAt, t.Source, t.Translation, t.From, t.To })
         }));
@@ -132,6 +132,7 @@ public sealed partial class TranslationService
             if (ConfigurationStamp(first.GameId!) != configuration) throw new OperationCanceledException("翻译配置已改变。", stop.Token);
             var active = work.Select((w, i) => (Work: w, Text: translated[i])).Where(w => !w.Work.Cancellation.IsCancellationRequested).ToArray();
             if (active.Length != 0)
+            {
                 await _store.UpdateAsync(data => {
                     // Recheck under the data-store write lock before publishing any speculative cache entry.
                     var game = data.Games.FirstOrDefault(g => g.Id == first.GameId);
@@ -146,6 +147,12 @@ public sealed partial class TranslationService
                             CacheKey = c.CacheKey });
                     }
                 });
+                foreach (var item in active)
+                {
+                    var c = item.Work.Context;
+                    EnqueueAutoGlossary(c.GameId, c.Input.Text, item.Text, c.From, c.To, c.Provider.Id);
+                }
+            }
             foreach (var (item, index) in work.Select((w, i) => (w, i)))
             {
                 if (item.Cancellation.IsCancellationRequested) item.Completion.TrySetCanceled(item.Cancellation);

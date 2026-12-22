@@ -127,21 +127,15 @@ public sealed partial class ScriptTranslationService
             var characterMap = map.ToArray();
             var fingerprint = ExternalHash(new { engine = job.Engine, gameName, gameHash, request.ChineseFont, family, fontFile, components,
                 rows = complete.OrderBy(s => s.Id).Select(s => new { s.Id, s.Source, s.Translation }),
-                files = files.Select(f => new { f.Name, f.SourceHash, f.PayloadHash, f.Changed }), characterHash = PatchHash(characterMap) });
+                files = files.Select(f => new { f.Name, f.SourceHash, f.PayloadHash, f.Changed }), characterHash = PatchHash(characterMap),
+                replace = request.ReplaceExecutable });
             return new(new(job.GameName, gameName, complete.Length, job.Segments.Count, job.Segments.Count - complete.Length,
-                files.Count, total + (fontBytes?.Length ?? 0), fingerprint, request.ChineseFont, family, fontFile), gameHash, files, components, fontBytes, componentRoot, true, characterMap);
+                files.Count, total + (fontBytes?.Length ?? 0), fingerprint, request.ChineseFont, family, fontFile, request.ReplaceExecutable, true),
+                gameHash, files, components, fontBytes, componentRoot, true, characterMap, exe);
         }
         finally { UpdatePackage.RejectLinks(work); if (Directory.Exists(work)) Directory.Delete(work, true); }
     }
 
-    private void WriteMultiPatchMetadata(string root, PatchBuild build, ScriptPatchRequest request, List<object> manifest)
-    {
-        var fontName = build.FontBytes == null ? "" : "custom" + Path.GetExtension(build.Plan.FontFile);
-        File.WriteAllText(Path.Combine(root, "RikaPatch.ini"), $"[Patch]\r\nFormat=2\r\nGame={build.Plan.GameExecutable}\r\nGameSha256={build.GameHash}\r\nPatchDllSha256={build.Components["RikaScriptPatch.dll"]}\r\nCharacterMapSha256={PatchHash(build.CharacterMap ?? [])}\r\nChineseFont={(request.ChineseFont ? 1 : 0)}\r\nFontFamily={build.Plan.FontFamily}\r\nFontFile={fontName}\r\nFontSha256={(build.FontBytes == null ? "" : PatchHash(build.FontBytes))}\r\n", Encoding.Unicode);
-        UpdatePackage.WriteJson(Path.Combine(root, "patch-manifest.json"), new { format = "rika-resource-patch-1", version = 1,
-            gameExecutable = build.Plan.GameExecutable, gameSha256 = build.GameHash, build.Plan.Translated, build.Plan.Total,
-            build.Plan.Remaining, chineseFont = request.ChineseFont, build.Plan.FontFamily, fontFile = fontName, files = manifest });
-        CopyPatchLicenses(Path.Combine(_application, "licenses", "ScriptExtraction"), Path.Combine(root, "licenses", "ScriptExtraction"));
-        File.WriteAllText(Path.Combine(root, "使用说明.txt"), $"Rika 资源汉化补丁\r\n\r\n已回填 {build.Plan.Translated} 条，修改 {build.Plan.Files} 份资源，其余 {build.Plan.Remaining} 条保持原文。\r\n\r\n1. 退出游戏，将整个 RikaPatch 文件夹复制到 {build.Plan.GameExecutable} 所在目录。\r\n2. 运行 RikaPatch 内的 RikaPatchLauncher.exe。\r\n3. 启动器核对游戏与资源版本，再在游戏进程中加载已回填的资源副本。\r\n\r\n无需梨花或翻译 API 保持运行。不覆盖原游戏 EXE、资源、设置或存档。删除 RikaPatch 文件夹即可移除本补丁。\r\n原有认证流程仍由游戏处理；本补丁不提供认证绕过。\r\n更新译文后需重新生成。中文字体：{build.Plan.FontFamily}；自定义字体仅在游戏进程内加载。分享前请确认字体可再分发。\r\n补丁只覆盖本任务提取到的已译对白和选项；不翻译角色名、图片或其他未提取内容。\r\n如启动失败，查看 loader-status.txt。实际字体、换行、选项、剧情跳转和存档仍需按游戏验证。\r\n源码与许可证见 licenses。\r\n", new UTF8Encoding(true));
-    }
+    private static string BuildMultiPatchConfig(PatchBuild build, ScriptPatchRequest request, string fontName) =>
+        $"[Patch]\r\nFormat=2\r\nGame={build.Plan.GameExecutable}\r\nGameSha256={build.GameHash}\r\nPatchDllSha256={build.Components["RikaScriptPatch.dll"]}\r\nCharacterMapSha256={PatchHash(build.CharacterMap ?? [])}\r\nChineseFont={(request.ChineseFont ? 1 : 0)}\r\nFontFamily={build.Plan.FontFamily}\r\nFontFile={fontName}\r\nFontSha256={(build.FontBytes == null ? "" : PatchHash(build.FontBytes))}\r\n";
 }

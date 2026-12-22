@@ -20,10 +20,15 @@ public sealed partial class ScriptTranslationService
                 s.Speaker ?? "", s.Source ?? "", s.Translation ?? "", s.Status ?? "", s.Error ?? "")).ToArray();
         }
         const int limit = 100;
-        var invalid = new List<ReviewIssue>(); var failed = new List<ReviewIssue>(); var lengthy = new List<ReviewIssue>();
-        int invalidCount = 0, failedCount = 0, longCount = 0;
+        var invalid = new List<ReviewIssue>(); var failed = new List<ReviewIssue>(); var untranslated = new List<ReviewIssue>();
+        int invalidCount = 0, failedCount = 0, untranslatedCount = 0;
         static ReviewIssue Issue(ReviewRow row, string kind, string message, string suggestion) =>
             new(kind, message, suggestion, row.Id, row.File, row.Scene, row.Index, row.Speaker, row.Source, row.Translation);
+        // Kana are distinctive to Japanese; shared CJK ideographs alone do not establish the language.
+        static bool ContainsJapaneseKana(string value) => value.Any(c =>
+            c is >= '\u3041' and <= '\u3096' or >= '\u309D' and <= '\u309F'
+                or >= '\u30A1' and <= '\u30FA' or >= '\u30FD' and <= '\u30FF'
+                or >= '\u31F0' and <= '\u31FF' or >= '\uFF66' and <= '\uFF9D');
         foreach (var row in rows)
         {
             if (row.Status == "failed")
@@ -64,22 +69,20 @@ public sealed partial class ScriptTranslationService
                 invalidCount++;
                 if (invalid.Count < limit) invalid.Add(Issue(row, "format", problem, suggestion));
             }
-            // Character count is only a screen-space hint; actual layout depends on game and font.
-            var lines = row.Translation.Replace("\\n", "\n").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-            if (lines.Any(line => line.Length > 60))
+            if (string.Equals(row.Source, row.Translation, StringComparison.Ordinal) && ContainsJapaneseKana(row.Source))
             {
-                longCount++;
-                if (lengthy.Count < limit) lengthy.Add(Issue(row, "long", "单行超过 60 个字符，可能需要检查游戏内显示。",
-                    "这是按字符数估算的提醒，字体和游戏自动换行会影响实际效果。"));
+                untranslatedCount++;
+                if (untranslated.Count < limit) untranslated.Add(Issue(row, "untranslated", "原文和译文相同，且包含日文假名。",
+                    "可能尚未翻译，也可能是需要保留的名称或拟声词，请核对。"));
             }
         }
         return new {
             total = rows.Length, translated = rows.Count(r => r.Status == "translated"),
             pending = rows.Count(r => r.Status == "pending"), queued = rows.Count(r => r.Status == "queued"),
             skipped = rows.Count(r => r.Status == "skipped"), failed = failedCount,
-            invalid = invalidCount, longLines = longCount, issueLimit = limit,
-            issues = invalid.Concat(failed).Concat(lengthy).Take(limit).ToArray(),
-            message = "本地检查不修改译文、不调用 AI；长句仅供参考，最终显示请在游戏中确认。"
+            invalid = invalidCount, untranslated = untranslatedCount, issueLimit = limit,
+            issues = invalid.Concat(failed).Concat(untranslated).Take(limit).ToArray(),
+            message = "疑似未翻译仅检查原译文完全相同且含日文假名的已完成条目；纯汉字日文无法可靠识别。"
         };
     }
 
@@ -92,23 +95,6 @@ public sealed partial class ScriptTranslationService
                 ?? throw new KeyNotFoundException("找不到这条对白。");
             var rows = job.Segments.Where(s => s.File == line.File && s.Scene == line.Scene).ToArray();
             return new { file = line.File, scene = line.Scene, page = Array.FindIndex(rows, s => s.Id == line.Id) / 50 + 1, lineId = line.Id };
-        }
-    }
-
-    public object FindIdenticalTranslations(string id, int? page)
-    {
-        const int pageSize = 50;
-        lock (_gate)
-        {
-            var matches = Job(id).Segments.Where(s => s.Status == "translated" &&
-                !string.IsNullOrEmpty(s.Source) && string.Equals(s.Source, s.Translation, StringComparison.Ordinal)).ToArray();
-            int pages = Math.Max(1, (matches.Length + pageSize - 1) / pageSize);
-            int currentPage = Math.Clamp(page ?? 1, 1, pages);
-            var issues = matches.Skip((currentPage - 1) * pageSize).Take(pageSize)
-                .Select(s => new ReviewIssue("identical", "译文与原文完全相同。",
-                    "人名、拟声词等可能需要保留原文，请核对后再决定是否修订。",
-                    s.Id, s.File, s.Scene, s.Index, s.Speaker ?? "", s.Source, s.Translation ?? "")).ToArray();
-            return new { total = matches.Length, page = currentPage, pages, issues };
         }
     }
 

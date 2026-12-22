@@ -27,6 +27,7 @@ public static class ApiServer
         app.Lifetime.ApplicationStopping.Register(online.Dispose);
         app.Lifetime.ApplicationStopping.Register(fontMaker.Dispose);
         app.Lifetime.ApplicationStopping.Register(scriptTranslation.Dispose);
+        app.Lifetime.ApplicationStopping.Register(translation.StopAutoGlossary);
         app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
         {
             try
@@ -163,6 +164,12 @@ public static class ApiServer
             settings.Concurrency = Math.Clamp(Integer(body, "concurrency") ?? settings.Concurrency, 1, 16);
             settings.Enabled = Boolean(body, "enabled") ?? settings.Enabled;
             settings.PrefetchEnabled = Boolean(body, "prefetchEnabled") ?? settings.PrefetchEnabled;
+            var autoExtract = Boolean(body, "glossaryAutoExtract");
+            if (autoExtract is { } enabledAutoExtract)
+            {
+                settings.GlossaryAutoExtract = enabledAutoExtract;
+                if (!enabledAutoExtract) translation.ClearAutoGlossaryPending();
+            }
             if (body.TryGetProperty("prefetchLines", out var prefetchLines))
             {
                 if (prefetchLines.ValueKind != JsonValueKind.Number || !prefetchLines.TryGetInt32(out var count) ||
@@ -411,11 +418,25 @@ public static class ApiServer
         });
         app.MapDelete("/api/translations/{id}", async (string id) => { await store.UpdateAsync(d => d.Translations.RemoveAll(t => t.Id == id)); return Results.Ok(new { success = true }); });
         app.MapGet("/api/glossary", (HttpRequest request) => store.Snapshot().Glossary.Where(g => string.IsNullOrEmpty(request.Query["gameId"]) || g.GameId == request.Query["gameId"].ToString()));
+        app.MapGet("/api/glossary/auto-extract/status", (HttpRequest request) => translation.AutoGlossaryStatus(request.Query["gameId"]));
+        app.MapPost("/api/glossary/auto-extract/flush", async (JsonElement body, CancellationToken ct) =>
+        {
+            var gameId = body.ValueKind == JsonValueKind.Object ? Text(body, "gameId") : null;
+            var added = await translation.FlushAutoGlossaryAsync(string.IsNullOrWhiteSpace(gameId) ? null : gameId, ct);
+            return new { added, status = translation.AutoGlossaryStatus(gameId) };
+        });
+        app.MapDelete("/api/glossary/auto-extracted", async (HttpRequest request) =>
+        {
+            var gameId = request.Query["gameId"].ToString();
+            var removed = 0;
+            await store.UpdateAsync(d => removed = d.Glossary.RemoveAll(t => t.AutoExtracted && (string.IsNullOrEmpty(gameId) || t.GameId == gameId)));
+            return Results.Ok(new { removed });
+        });
         app.MapPost("/api/glossary", async (JsonElement body) => { var entry = new GlossaryEntry(); ApplyTerm(entry, body); if (!string.IsNullOrEmpty(entry.GameId)) FindGame(entry.GameId); await store.UpdateAsync(d => d.Glossary.Add(entry)); return entry; });
         app.MapPut("/api/glossary/{id}", async (string id, JsonElement body) =>
         {
             GlossaryEntry? entry = null;
-            await store.UpdateAsync(d => { entry = d.Glossary.FirstOrDefault(t => t.Id == id) ?? throw new KeyNotFoundException("词条不存在。"); ApplyTerm(entry, body); if (!string.IsNullOrEmpty(entry.GameId) && !d.Games.Any(g => g.Id == entry.GameId)) throw new KeyNotFoundException("游戏记录不存在。"); }); return entry;
+            await store.UpdateAsync(d => { entry = d.Glossary.FirstOrDefault(t => t.Id == id) ?? throw new KeyNotFoundException("词条不存在。"); ApplyTerm(entry, body); entry.AutoExtracted = false; if (!string.IsNullOrEmpty(entry.GameId) && !d.Games.Any(g => g.Id == entry.GameId)) throw new KeyNotFoundException("游戏记录不存在。"); }); return entry;
         });
         app.MapDelete("/api/glossary/{id}", async (string id) => { await store.UpdateAsync(d => d.Glossary.RemoveAll(t => t.Id == id)); return Results.Ok(new { success = true }); });
         app.MapGet("/api/logs", (HttpRequest r) => logs.Query(r.Query["gameId"], r.Query["level"], r.Query["q"], r.Query["module"]));

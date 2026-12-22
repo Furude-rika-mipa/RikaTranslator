@@ -8,16 +8,18 @@ using GameTranslateToolkit.Updates;
 namespace GameTranslateToolkit.ScriptTranslation;
 
 public sealed record ScriptPatchRequest(string? Fingerprint = null, bool Confirmed = false, bool ChineseFont = false,
-    string FontFamily = "Microsoft YaHei", string? FontFile = null);
+    string FontFamily = "Microsoft YaHei", string? FontFile = null, bool ReplaceExecutable = false);
 public sealed record ScriptPatchPlan(string GameName, string GameExecutable, int Translated, int Total, int Remaining,
-    int Files, long Bytes, string Fingerprint, bool ChineseFont, string FontFamily, string? FontFile);
-public sealed record ScriptPatchOutput(string Id, string Directory, DateTimeOffset CreatedAt, int Translated, int Files, int Remaining);
+    int Files, long Bytes, string Fingerprint, bool ChineseFont, string FontFamily, string? FontFile,
+    bool ReplaceExecutable = false, bool ReplaceSupported = false);
+public sealed record ScriptPatchOutput(string Id, string Directory, DateTimeOffset CreatedAt, int Translated, int Files, int Remaining,
+    bool Replace = false, string? Executable = null);
 
 public sealed partial class ScriptTranslationService
 {
     private sealed record PatchFile(string Name, string SourceHash, string PayloadHash, byte[] Bytes, int Changed);
     private sealed record PatchBuild(ScriptPatchPlan Plan, string GameHash, List<PatchFile> Files, Dictionary<string, string> Components, byte[]? FontBytes,
-        string? ComponentRoot = null, bool ResourcePatch = false, byte[]? CharacterMap = null);
+        string? ComponentRoot = null, bool ResourcePatch = false, byte[]? CharacterMap = null, byte[]? GameBytes = null);
     private static readonly string[] PatchComponents = ["RikaPatchLauncher.exe", "RikaScriptPatch.dll"];
     private string PatchComponentDirectory => Path.Combine(_application, "adapters", "script-patch", "native");
     private string PatchLicenseDirectory => Path.Combine(_application, "licenses", "ScriptPatch");
@@ -79,6 +81,7 @@ public sealed partial class ScriptTranslationService
         if (_disposed) throw new ObjectDisposedException(nameof(ScriptTranslationService));
         if (job.Format == "multi-engine-v1") return BuildMultiPatch(job, request);
         if (job.Format != "psb3") throw new InvalidOperationException("此剧本格式尚未适配汉化补丁。");
+        if (request.ReplaceExecutable) throw new InvalidOperationException("KiriKiri / Hxv4 补丁暂不支持替换版，请使用启动器版。");
         if (Busy || job.External?.Enabled == true) throw new InvalidOperationException("请先暂停剧本翻译或外部领取，再生成汉化补丁。");
         var game = Game(job.GameId);
         if (game.Engine != "KiriKiri") throw new InvalidOperationException("汉化补丁暂支持 KiriKiri / Hxv4 的 PSB 3 场景资源。");
@@ -178,49 +181,74 @@ public sealed partial class ScriptTranslationService
                 Directory.CreateDirectory(stage);
                 try
                 {
-                    var root = Path.Combine(stage, "RikaPatch"); var payloadDirectory = build.ResourcePatch ? "resources" : "scripts";
-                    Directory.CreateDirectory(Path.Combine(root, payloadDirectory));
-                    var map = new StringBuilder(); var manifest = new List<object>();
-                    for (var i = 0; i < build.Files.Count; i++)
+                    var outputRoot = Path.Combine(stage, "RikaPatch");
+                    var root = Path.Combine(outputRoot, "RikaPatchData");
+                    Directory.CreateDirectory(root);
+                    // Replacement mode: the patched game EXE imports RikaScriptPatch.dll from the game
+                    // folder, so the official launcher can start it; no RikaPatchLauncher.exe is used.
+                    var replace = build.ResourcePatch && request.ReplaceExecutable;
+                    var map = new StringBuilder();
+                    var offsets = new (long Offset, int Size)[build.Files.Count];
+                    var pakHash = "";
+                    if (build.ResourcePatch)
                     {
-                        var file = build.Files[i]; var name = (i + 1).ToString("D4") + (build.ResourcePatch ? ".bin" : ".mdf");
-                        File.WriteAllBytes(Path.Combine(root, payloadDirectory, name), file.Bytes);
-                        map.AppendLine(build.ResourcePatch ? $"{file.Name}|{file.SourceHash}|{file.PayloadHash}|{name}" : $"{file.SourceHash} {file.PayloadHash} {name}");
-                        manifest.Add(new { script = file.Name, payload = name, file.SourceHash, file.PayloadHash, lines = file.Changed });
+                        for (var i = 0; i < build.Files.Count; i++)
+                        {
+                            var file = build.Files[i]; var name = (i + 1).ToString("D4") + ".bin";
+                            File.WriteAllBytes(Path.Combine(root, name), file.Bytes);
+                            map.AppendLine($"{file.Name}|{file.SourceHash}|{file.PayloadHash}|{name}");
+                        }
+                    }
+                    else
+                    {
+                        using var pakStream = new FileStream(Path.Combine(root, "RikaPatch.pak"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                        long cursor = 0;
+                        for (var i = 0; i < build.Files.Count; i++)
+                        {
+                            var file = build.Files[i];
+                            if (file.Bytes.Length is < 8 or > PsbScenarioReader.MaxBytes || cursor + file.Bytes.Length > 512L * 1024 * 1024)
+                                throw new InvalidDataException("补丁剧本总大小超出范围。");
+                            pakStream.Write(file.Bytes);
+                            sha.AppendData(file.Bytes);
+                            offsets[i] = (cursor, file.Bytes.Length);
+                            cursor += file.Bytes.Length;
+                        }
+                        pakHash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
                     }
                     foreach (var component in build.Components)
                     {
+                        if (replace && component.Key == "RikaPatchLauncher.exe") continue;
                         var bytes = PatchReadFile(Path.Combine(build.ComponentRoot ?? PatchComponentDirectory, component.Key), 8 * 1024 * 1024);
                         if (PatchHash(bytes) != component.Value) throw new InvalidDataException("补丁组件在生成时发生变化，请重试。");
-                        File.WriteAllBytes(Path.Combine(root, component.Key), bytes);
+                        File.WriteAllBytes(Path.Combine(component.Key == "RikaPatchLauncher.exe" || replace ? outputRoot : root, component.Key), bytes);
                     }
-                    if (build.ResourcePatch) File.WriteAllText(Path.Combine(root, "resource-map.txt"), map.ToString(), Encoding.Unicode);
-                    if (build.ResourcePatch) File.WriteAllBytes(Path.Combine(root, "character-map.bin"), build.CharacterMap ?? []);
                     var fontName = build.FontBytes == null ? "" : "custom" + Path.GetExtension(build.Plan.FontFile);
-                    if (build.FontBytes != null) { Directory.CreateDirectory(Path.Combine(root, "font")); File.WriteAllBytes(Path.Combine(root, "font", fontName), build.FontBytes); }
-                    File.WriteAllText(Path.Combine(root, "RikaPatch.ini"), $"[Patch]\r\nFormat=1\r\nGame={build.Plan.GameExecutable}\r\nGameSha256={build.GameHash}\r\nPatchDllSha256={build.Components["RikaScriptPatch.dll"]}\r\nChineseFont={(request.ChineseFont ? 1 : 0)}\r\nFontFamily={build.Plan.FontFamily}\r\nFontFile={fontName}\r\nFontSha256={(build.FontBytes == null ? "" : PatchHash(build.FontBytes))}\r\nDiagnostics=0\r\n", Encoding.Unicode);
-                    if (!build.ResourcePatch)
+                    if (build.FontBytes != null) File.WriteAllBytes(Path.Combine(root, fontName), build.FontBytes);
+                    string configText;
+                    if (build.ResourcePatch)
                     {
-                        var settings = new StringBuilder($"MapCount={build.Files.Count}\r\n[Scripts]\r\n");
+                        configText = BuildMultiPatchConfig(build, request, fontName);
+                    }
+                    else
+                    {
+                        var settings = new StringBuilder($"[Patch]\r\nFormat=1\r\nGame={build.Plan.GameExecutable}\r\nGameSha256={build.GameHash}\r\nPatchDllSha256={build.Components["RikaScriptPatch.dll"]}\r\nPakFile=RikaPatch.pak\r\nPakSha256={pakHash}\r\nChineseFont={(request.ChineseFont ? 1 : 0)}\r\nFontFamily={build.Plan.FontFamily}\r\nFontFile={fontName}\r\nFontSha256={(build.FontBytes == null ? "" : PatchHash(build.FontBytes))}\r\nDiagnostics=0\r\nMapCount={build.Files.Count}\r\n[Scripts]\r\n");
                         for (var i = 0; i < build.Files.Count; i++)
                         {
-                            var number = (i + 1).ToString("D4"); var file = build.Files[i];
-                            settings.Append($"Source{number}={file.SourceHash}\r\nHash{number}={file.PayloadHash}\r\n");
+                            var number = (i + 1).ToString("D4"); var file = build.Files[i]; var slice = offsets[i];
+                            settings.Append($"Source{number}={file.SourceHash}\r\nHash{number}={file.PayloadHash}\r\nOffset{number}={slice.Offset}\r\nSize{number}={slice.Size}\r\n");
                         }
-                        File.AppendAllText(Path.Combine(root, "RikaPatch.ini"), settings.ToString(), Encoding.Unicode);
+                        configText = settings.ToString();
                     }
-                    UpdatePackage.WriteJson(Path.Combine(root, "patch-manifest.json"), new { format = "rika-kirikiri-patch-1", version = 1,
-                        gameExecutable = build.Plan.GameExecutable, gameSha256 = build.GameHash, build.Plan.Translated, build.Plan.Total,
-                        build.Plan.Remaining, chineseFont = request.ChineseFont, build.Plan.FontFamily, fontFile = fontName,
-                        fontSha256 = build.FontBytes == null ? "" : PatchHash(build.FontBytes), files = manifest });
-                    CopyPatchLicenses(PatchLicenseDirectory, Path.Combine(root, "licenses"));
-                    File.WriteAllText(Path.Combine(root, "使用说明.txt"), $"Rika 汉化补丁（部分汉化）\r\n\r\n已回填 {build.Plan.Translated} 条对白，涉及 {build.Plan.Files} 份剧本。其余 {build.Plan.Remaining} 条保持原文。\r\n\r\n使用方法：\r\n1. 退出游戏，把整个 RikaPatch 文件夹复制到 {build.Plan.GameExecutable} 所在目录。\r\n2. 打开 RikaPatch 文件夹，运行 RikaPatchLauncher.exe。\r\n3. 从原来的游戏 EXE 启动时不加载本补丁。移除本补丁只需删除 RikaPatch 文件夹。\r\n\r\n补丁不覆盖原始 EXE、XP3 资源包或存档；游戏启动后仍按原有方式保存进度。\r\n启动器核对游戏 EXE 和补丁文件，运行时只替换原始内容完全匹配的剧本资源。\r\n不包含翻译 API Key，也不需要梨花或 AI 服务保持运行。\r\n本补丁只修改对白；角色名、菜单图片和游戏指令保留。\r\n更新译文后，请在梨花中重新生成补丁；旧补丁不会自动变化。\r\n补丁字体：{build.Plan.FontFamily}\r\n可在生成窗口选择系统字体或 TTF / OTF 文件。文件会随补丁携带，只在游戏进程内加载；分享前请确认字体允许再分发。实际显示仍需在游戏中检查。\r\n如加载失败，可查看 loader-status.txt；本功能目前仅支持已适配的 32 位 KiriKiri / Hxv4 PSB 3 游戏。\r\n\r\n加载组件源码、GPL-3.0 和第三方许可见 licenses 文件夹。\r\n", new UTF8Encoding(true));
-                    if (build.ResourcePatch) WriteMultiPatchMetadata(root, build, request, manifest);
+                    EmbedPatchMetadata(Path.Combine(outputRoot, replace ? "RikaScriptPatch.dll" : "RikaPatchLauncher.exe"), configText,
+                        build.ResourcePatch ? map.ToString() : "", build.ResourcePatch ? (build.CharacterMap ?? []) : []);
+                    if (replace) WriteReplacementExecutable(build, stage, outputRoot, root);
                     var created = DateTimeOffset.UtcNow;
                     UpdatePackage.WriteJson(Path.Combine(stage, "output.json"), new ScriptPatchOutput(patchId, "RikaPatch", created,
-                        build.Plan.Translated, build.Plan.Files, build.Plan.Remaining));
+                        build.Plan.Translated, build.Plan.Files, build.Plan.Remaining, replace, build.Plan.GameExecutable));
                     Directory.Move(stage, final);
-                    return new(patchId, Path.Combine(final, "RikaPatch"), created, build.Plan.Translated, build.Plan.Files, build.Plan.Remaining);
+                    return new(patchId, Path.Combine(final, "RikaPatch"), created, build.Plan.Translated, build.Plan.Files, build.Plan.Remaining,
+                        replace, build.Plan.GameExecutable);
                 }
                 catch
                 {
@@ -233,16 +261,48 @@ public sealed partial class ScriptTranslationService
         }
         finally { _end(); }
     }
-    private static void CopyPatchLicenses(string source, string destination)
+    // Writes <game>.exe that also imports RikaScriptPatch.dll, using the verified launcher
+    // component's --bind-dll mode (Detours import editing). The original EXE is kept as a
+    // backup inside RikaPatchData; the game's own files on disk are never modified here.
+    private static void WriteReplacementExecutable(PatchBuild build, string stage, string outputRoot, string root)
     {
-        UpdatePackage.RejectLinks(source); Directory.CreateDirectory(destination);
-        foreach (var path in Directory.EnumerateFileSystemEntries(source))
+        var original = build.GameBytes ?? throw new InvalidDataException("缺少游戏 EXE，无法生成替换版。");
+        if (PatchHash(original) != build.GameHash) throw new InvalidDataException("游戏 EXE 已变化，请重新预览补丁。");
+        var launcher = Path.Combine(build.ComponentRoot ?? throw new InvalidDataException("补丁组件无效。"), "RikaPatchLauncher.exe");
+        if (PatchHash(PatchReadFile(launcher, 8 * 1024 * 1024)) != build.Components["RikaPatchLauncher.exe"]) throw new InvalidDataException("补丁组件校验失败，请重新安装完整程序。");
+        var input = Path.Combine(stage, "bind-input.exe"); var output = Path.Combine(outputRoot, build.Plan.GameExecutable);
+        File.WriteAllBytes(input, original);
+        try
         {
-            UpdatePackage.RejectLinks(path);
-            var target = Path.Combine(destination, Path.GetFileName(path));
-            if (Directory.Exists(path)) CopyPatchLicenses(path, target);
-            else File.WriteAllBytes(target, PatchReadFile(path, 8 * 1024 * 1024));
+            var start = new System.Diagnostics.ProcessStartInfo(launcher) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = stage };
+            foreach (var arg in new[] { "--bind-dll", input, output }) start.ArgumentList.Add(arg);
+            using var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("替换版写入组件未能启动。");
+            if (!process.WaitForExit(60_000)) { process.Kill(true); throw new InvalidDataException("写入替换版 EXE 超时。"); }
+            if (process.ExitCode != 0 || !File.Exists(output))
+                throw new InvalidDataException(process.ExitCode == 6
+                    ? "此游戏 EXE 已包含补丁入口；请先恢复原版 EXE 后再生成替换版，或改用启动器版。"
+                    : $"此游戏 EXE 无法生成替换版（代码 {process.ExitCode}）；请改用启动器版。");
         }
+        finally { File.Delete(input); }
+        var patched = PatchReadFile(output, 160L * 1024 * 1024);
+        if (patched.Length <= original.Length || patched[0] != 'M' || patched[1] != 'Z' || patched.AsSpan().IndexOf("RikaScriptPatch.dll"u8) < 0)
+            throw new InvalidDataException("替换版 EXE 校验失败；请改用启动器版。");
+        var backup = Path.GetFileNameWithoutExtension(build.Plan.GameExecutable) + ".original" + Path.GetExtension(build.Plan.GameExecutable);
+        File.WriteAllBytes(Path.Combine(root, backup), original);
+    }
+    private static void EmbedPatchMetadata(string launcher, string configText, string mapText, byte[] tunnelBytes)
+    {
+        var configBytes = Encoding.Unicode.GetBytes(configText);
+        var mapBytes = string.IsNullOrEmpty(mapText) ? [] : Encoding.Unicode.GetBytes(mapText);
+        if (configBytes.Length is 0 or > 1048576 || mapBytes.Length > 1048576 || tunnelBytes.Length > 65536 || tunnelBytes.Length % 4 != 0)
+            throw new InvalidDataException("补丁配置过大。");
+        using var output = new FileStream(launcher, FileMode.Append, FileAccess.Write, FileShare.None);
+        output.Write(configBytes); output.Write(mapBytes); output.Write(tunnelBytes);
+        Span<byte> footer = stackalloc byte[20];
+        BinaryPrimitives.WriteUInt32LittleEndian(footer, (uint)configBytes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(footer[4..], (uint)mapBytes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(footer[8..], (uint)tunnelBytes.Length);
+        "RIKAMET2"u8.CopyTo(footer[12..]); output.Write(footer);
     }
     public string ScriptPatchDirectory(string id, string patchId)
     {

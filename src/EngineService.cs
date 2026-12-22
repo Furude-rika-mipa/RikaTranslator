@@ -34,6 +34,8 @@ public sealed partial class EngineService
         ["BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.788+5b766a3.zip"] = "F4CC496BD098A0DF4164B81E3737297707F13A47C2478DBA2F60EEFAB784817A",
         ["BepInEx-Unity.IL2CPP-win-x86-6.0.0-be.788+5b766a3.zip"] = "D5954A5993EC39CD1133603D85BFF93875D30B6411B712CC13DCF03C8E08A4D3",
         ["XUnity.AutoTranslator-BepInEx-IL2CPP-5.6.2.zip"] = "639392D3EE3C7542CCA98C6C04B384DEEE4961FE965F3D80A4D9C8413884A0F3",
+        ["XUnity.AutoTranslator-MelonMod-IL2CPP-5.6.2.zip"] = "EC8FF40C8439D5901C9523A5A0B0D8B49F91AB5A9A9751F9D70C42A529E389F6",
+        ["XUnity.AutoTranslator-MelonMod-5.6.2.zip"] = "1D865E0E5D65C0B58CCB2E7562DBA37639CCD6DAA7879559CEECEF0191707034",
         [FontFile] = "2C76254F6FC379FDDFCE0A7E84FB5385BB135D3E399294F6EEB6680D0365B74B",
         [Unity2022Font] = "F1AF95422720A8CD8F41C49553E0204E8C19B4E92D2B63C471BEB4DF591B829B",
         [UnrealPackage] = "8318394877278A6342F2BBFF3778F076DA042D2FFF91C414F66B227388488E48"
@@ -112,7 +114,10 @@ public sealed partial class EngineService
                 }
                 result.DetectionNotes = $"发现 {Path.GetFileName(unityData)}，运行后端为 {result.Backend}。";
                 result.Capability = result.Backend is "Mono" or "IL2CPP" ? "experimental-embedded" : "detection-only";
-                result.Warnings.Add(result.Backend == "Mono"
+                var melonAssembly = Path.Combine(root, "MelonLoader", result.Backend == "IL2CPP" ? "net6" : "net35", "MelonLoader.dll");
+                result.Warnings.Add(File.Exists(melonAssembly)
+                    ? "发现 MelonLoader；梨花会尝试复用现有加载器，取词和中文字体需要在游戏内验证。"
+                    : result.Backend == "Mono"
                     ? "使用官方 BepInEx 5 与 XUnity.AutoTranslator；UGUI、NGUI、TextMeshPro 等实际取词仍取决于游戏实现。TextMeshPro 中文字体资源可能需要另行适配。"
                     : result.Backend == "IL2CPP" ? "使用官方 BepInEx 6 IL2CPP 与 XUnity.AutoTranslator IL2CPP；首启需要生成 interop，可能从官方站点下载 Unity 基础库。安装成功不等于已取得文字，需检查运行日志；TextMeshPro 字体资源需按游戏验证。" : "未知 Unity 后端，当前仅识别，不能选择注入组件。");
                 if (System.IO.Directory.Exists(Path.Combine(root, "BepInEx"))) result.Warnings.Add("发现已有 BepInEx，安装前会检查版本及文件冲突，并保留现有组件。");
@@ -161,7 +166,13 @@ public sealed partial class EngineService
             var files = Payload(game, 17865, new string('x', 64));
             plan.Adapter = AdapterName(game); plan.Supported = true;
             plan.Description = "关闭游戏后安装，先备份再写入；游戏显示原文，译文异步回填。游戏目录仅保存本地桥接令牌，不保存 API Key。";
-            plan.Warnings.AddRange(game.Warnings);
+            var melon = HasMelonLoader(game);
+            plan.Warnings.AddRange(melon ? game.Warnings.Where(w => !w.Contains("BepInEx", StringComparison.OrdinalIgnoreCase)) : game.Warnings);
+            if (melon)
+            {
+                plan.Warnings.Add("实验适配：复用现有 MelonLoader，并按游戏后端安装对应的 XUnity 插件。请在游戏中验证取词、译文和中文字体；原有 Mod 可能影响显示。");
+                if (game.Directory.Any(c => c > 127)) plan.Warnings.Add("如果 MelonLoader 启动时报路径错误，请尝试把游戏放在纯英文路径。");
+            }
             foreach (var file in files)
             {
                 var target = SafeTarget(game.Directory, file.RelativePath);
@@ -352,7 +363,8 @@ public sealed partial class EngineService
 
     private static bool IsUnityRuntimeConfig(InstallationManifest manifest, InstalledFile file) =>
         manifest.Adapter is "xunity-mono" or "xunity-il2cpp" &&
-        file.RelativePath.Replace('\\', '/').Equals("BepInEx/config/AutoTranslatorConfig.ini", StringComparison.OrdinalIgnoreCase);
+        (file.RelativePath.Replace('\\', '/').Equals("BepInEx/config/AutoTranslatorConfig.ini", StringComparison.OrdinalIgnoreCase) ||
+         file.RelativePath.Replace('\\', '/').Equals("AutoTranslator/Config.ini", StringComparison.OrdinalIgnoreCase));
 
     private List<PayloadFile> Payload(GameRecord game, int port, string token)
     {
@@ -410,6 +422,9 @@ public sealed partial class EngineService
         {
             if (game.Architecture is not ("x64" or "x86")) throw new InvalidOperationException("无法确定游戏 EXE 的 x86/x64 架构，不能安全选择 Unity 注入组件。");
             var il2cpp = game.Backend == "IL2CPP";
+            if (HasMelonLoader(game)) return MelonPayload(game, root, bridge, token, result, Add);
+            if (System.IO.Directory.Exists(Path.Combine(root, "MelonLoader")))
+                throw new InvalidOperationException("发现 MelonLoader 目录，但缺少当前游戏后端所需的加载器运行库；为避免冲突，未安装其他加载器。");
             var bepinex = Path.Combine(root, "BepInEx", "core", "BepInEx.dll");
             if (il2cpp)
             {

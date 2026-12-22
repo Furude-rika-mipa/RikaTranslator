@@ -59,6 +59,37 @@ static BOOL WINAPI ExtTextA(HDC dc,int x,int y,UINT flags,const RECT* rect,LPCST
  if(spacing){size_t step=(flags&ETO_PDY)?2:1;for(size_t i=0;i<count;){BYTE hi=(BYTE)text[i];size_t n=((hi>=0x81&&hi<0xa0)||(hi>=0xe0&&hi<=0xfc))&&i+1<count?2:1;for(size_t d=0;d<step;d++){INT advance=spacing[i*step+d];if(n==2)advance+=spacing[(i+1)*step+d];advances.push_back(advance);}i+=n;}if(advances.size()!=wide.size()*step)return RealExtTextOutA(dc,x,y,flags,rect,text,count,spacing);}
  return ExtTextOutW(dc,x,y,flags,rect,wide.data(),(UINT)wide.size(),spacing?advances.data():nullptr);
 }
+// Siglus can use the Japanese C runtime locale to classify Chinese glyph widths.
+// Change the verified, referenced locale literal only in this game's process.
+static bool SiglusChineseLocale(){
+#ifdef _WIN64
+ return false;
+#else
+ auto base=(BYTE*)GetModuleHandleW(nullptr);auto dos=(IMAGE_DOS_HEADER*)base;
+ if(!base||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0)return false;
+ auto nt=(IMAGE_NT_HEADERS*)(base+dos->e_lfanew);
+ if(nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386)return false;
+ auto size=(size_t)nt->OptionalHeader.SizeOfImage;auto sections=IMAGE_FIRST_SECTION(nt);
+ const wchar_t oldLocale[]=L"japanese";const wchar_t newLocale[]=L"chinese";
+ std::vector<BYTE*> candidates;
+ for(unsigned i=0;i<nt->FileHeader.NumberOfSections;i++){
+  auto& s=sections[i];if(!(s.Characteristics&IMAGE_SCN_MEM_READ)||(s.Characteristics&IMAGE_SCN_MEM_EXECUTE))continue;
+  size_t off=s.VirtualAddress,len=s.Misc.VirtualSize;if(off>=size||len>size-off||len<sizeof(oldLocale))continue;
+  for(size_t j=0;j+sizeof(oldLocale)<=len;j+=2)if(!memcmp(base+off+j,oldLocale,sizeof(oldLocale)))candidates.push_back(base+off+j);
+ }
+ if(candidates.size()!=1)return false;
+ auto address=(DWORD)(uintptr_t)candidates[0];bool referenced=false;
+ for(unsigned i=0;i<nt->FileHeader.NumberOfSections;i++){
+  auto& s=sections[i];if(!(s.Characteristics&IMAGE_SCN_MEM_EXECUTE))continue;
+  size_t off=s.VirtualAddress,len=s.Misc.VirtualSize;if(off>=size||len>size-off||len<5)continue;
+  for(size_t j=0;j+5<=len;j++){DWORD value;memcpy(&value,base+off+j+1,4);if(base[off+j]==0x68&&value==address){referenced=true;break;}}
+ }
+ if(!referenced)return false;
+ DWORD oldProtect;if(!VirtualProtect(candidates[0],sizeof(oldLocale),PAGE_READWRITE,&oldProtect))return false;
+ memset(candidates[0],0,sizeof(oldLocale));memcpy(candidates[0],newLocale,sizeof(newLocale));
+ DWORD ignored;VirtualProtect(candidates[0],sizeof(oldLocale),oldProtect,&ignored);return true;
+#endif
+}
 static void LookupTables(){
  if(characters.empty())return;auto base=(BYTE*)GetModuleHandleW(nullptr);auto dos=(IMAGE_DOS_HEADER*)base;auto nt=(IMAGE_NT_HEADERS*)(base+dos->e_lfanew);size_t size=nt->OptionalHeader.SizeOfImage;
  const WORD pattern[]={0x3000,0x3001,0x3002,0xff0c,0xff0e,0x30fb,0xff1a,0xff1b};
@@ -80,20 +111,34 @@ BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID){
  if(DetourIsHelperProcess())return TRUE;
  if(reason==DLL_PROCESS_ATTACH){
   module=instance;DisableThreadLibraryCalls(instance);DetourRestoreAfterWith();
+  // Launcher mode: DLL sits in RikaPatchData and the launcher holds the metadata.
+  // Replacement mode: the game EXE imports this DLL from the game folder and the
+  // metadata is appended to this DLL; payloads stay in RikaPatchData.
+  bool standalone=false;
   try{
-   root=rika::ModulePath(instance).parent_path();if(rika::Setting(root,L"Format")!=L"2")throw std::runtime_error("config");
+   auto self=rika::ModulePath(instance);auto dir=self.parent_path();
+   standalone=_wcsicmp(dir.filename().c_str(),L"RikaPatchData")!=0;
+   root=standalone?dir/L"RikaPatchData":dir;if(standalone)rika::MetadataSource()=self;
+   if(rika::Setting(root,L"Format")!=L"2")throw std::runtime_error("config");
    rika::VerifyResources(root);characters=rika::Tunnels(root);
-   for(auto& r:rika::Resources(root))resources.emplace(rika::Lower((root.parent_path()/r.name).wstring()),(root/L"resources"/r.payload).wstring());
+   for(auto& r:rika::Resources(root))resources.emplace(rika::Lower((root.parent_path()/r.name).wstring()),rika::ResourcePayloadPath(root,r.payload).wstring());
    chineseFont=rika::Setting(root,L"ChineseFont")==L"1";family=rika::Setting(root,L"FontFamily");
    if(chineseFont){if(family.empty()||family.size()>31)throw std::runtime_error("font-family");auto file=rika::CustomFont(root);if(!file.empty()&&!AddFontResourceExW(file.c_str(),FR_PRIVATE,nullptr))throw std::runtime_error("font-load");}
+   bool siglus=std::any_of(resources.begin(),resources.end(),[](auto& entry){return rika::fs::path(entry.first).filename()==L"scene.pck";});
+   bool localeOk=!siglus||SiglusChineseLocale();
    LookupTables();if(DetourTransactionBegin()!=NO_ERROR)throw std::runtime_error("hooks");DetourUpdateThread(GetCurrentThread());
    LONG error=NO_ERROR;
    auto attach=[&](auto* target,auto hook){auto e=DetourAttach((PVOID*)target,(PVOID)hook);if(e!=NO_ERROR)error=e;};
    attach(&RealCreateFileW,FileW);attach(&RealCreateFileA,FileA);attach(&RealMultiByteToWideChar,Decode);attach(&RealCreateFontIndirectW,FontW);attach(&RealCreateFontIndirectA,FontA);attach(&RealCreateFontW,FontDirectW);attach(&RealCreateFontA,FontDirectA);attach(&RealGetGlyphOutlineA,GlyphA);
    attach(&RealTextOutA,TextA);attach(&RealExtTextOutA,ExtTextA);attach(&RealExtentA,ExtentA);
    if(error!=NO_ERROR){DetourTransactionAbort();throw std::runtime_error("hook-attach");}if(DetourTransactionCommit()!=NO_ERROR)throw std::runtime_error("hook-commit");
-   rika::Status(root,"ready");
-  }catch(const std::exception& e){rika::Status(root,std::string("error:")+e.what());return FALSE;}
+   rika::Status(root,localeOk?"ready":"ready: siglus-locale-not-applied");
+  }catch(const std::exception& e){
+   rika::Status(root,std::string("error:")+e.what());
+   // A statically imported DLL that fails would stop the game from starting;
+   // in replacement mode keep the game playable in its original language.
+   return standalone?TRUE:FALSE;
+  }
  }
  return TRUE;
 }

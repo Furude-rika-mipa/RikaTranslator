@@ -1,6 +1,8 @@
-﻿# Rika Translator（梨花翻译工具）0.9.1
+﻿# Rika Translator（梨花翻译工具）0.9.2
 
 Windows 10/11 x64 桌面工具。界面参考 XUnity Toolkit 的游戏库、侧边导航和分组卡片，支持用户自己的 OpenAI 兼容 API。当前是第一版试用构建，具体游戏兼容性需逐项验证。
+
+0.9.2 新增「翻译时自动提取词条」（在「游戏词表」页开关，后台分批调用当前 AI 服务提取专有名词并严格校验去重），并支持来源筛选、立即提取、编辑转人工和一键清空自动提取词条；另包含已有 MelonLoader 的 Unity 游戏实验性适配、剧本行内修改及原 EXE 替换式补丁。
 
 0.9.1 优化淡紫色界面与任务布局；剧本页新增失败筛选、原译文完全相同的检查、控制符和长句提醒，以及手动定位和修订单条译文。AI API 批次可设置 1–50 条，手动勾选最多 1000 条；任务支持跨页选择失败项。检查只提供提示，不自动修改译文。游戏详情可查看诊断建议与剧本兼容信息。
 
@@ -18,7 +20,7 @@ BGI / Ethornell 另支持 `Archive/data01*.arc` 原始剧本组的 ARC20 / DSC �
 
 在“翻译方式”右侧复制 MCP 配置，按助手的配置方式添加并刷新连接；例如 Antigravity 可将其合并到 `mcpServers` 中。连接由 `RikaTranslator.exe --mcp --port 17865` 提供标准 MCP stdio，不需要另外安装 Python / Node；助手需要支持本地 stdio MCP，不同助手的配置格式可能不同。保持梨花主窗口打开，然后在助手里说：“用 rika_translator 领取梨花已准备的任务，按术语表翻译，逐批回传；完成或暂停后停止。”批次有效 15 分钟，助手可续期或归还；暂停会撤销未回传批次。主程序重启后已保存进度与未过期批次仍保留；外部连接更换后旧客户端尚未提交的批次可等到期归还，或在梨花暂停后重新准备。已保存的译文可用于预览、导出和生成汉化补丁。
 
-在剧本任务中点击“生成汉化补丁”，预览后回填该任务所有已完成对白；不受当前筛选或勾选影响，也不再请求 AI。未译对白保留原文，角色名、图片和剧情指令不变。将生成的整个 `RikaPatch` 文件夹放到游戏 EXE 所在目录，运行其中的 `RikaPatchLauncher.exe`。从原 EXE 启动不加载补丁，移除时删除 `RikaPatch` 即可；原 EXE、XP3 和存档不覆盖。生成结果保存在本地任务目录 `data/script-translation/jobs/<任务编号>/patches/`，可从任务中的生成记录打开。当前适配校验有效的 PSB 3 和受支持的 32 位 KiriKiri / Hxv4 加载接口，游戏 EXE 与剧本内容均需匹配；其他版本会拒绝生成或保留原资源。更新译文后需重新生成。补丁不含翻译服务凭据，无需梨花或 AI 服务持续运行；加载器对应源码与许可随补丁提供，见 `licenses/ScriptPatch/`。实际排版需在游戏中检查，中文字体默认启用，可选择本机系统字体，也可点击“选择字体文件”从目录导入 TTF / OTF。文件会随补丁携带，以私有字体加载到游戏进程，退出游戏后释放，不安装到系统。选择的字体需包含中文；分享带字体的补丁前请确认字体允许再分发。
+在剧本任务中点击“生成汉化补丁”，预览后回填该任务所有已完成对白；不受当前筛选或勾选影响，也不再请求 AI。未译对白保留原文，角色名、图片和剧情指令不变。将生成的 `RikaPatchLauncher.exe` 和 `RikaPatchData` 文件夹一起放到游戏 EXE 所在目录，运行其中的 `RikaPatchLauncher.exe`。从原 EXE 启动不加载补丁，移除时删除 `RikaPatchLauncher.exe` 和 `RikaPatchData` 即可；原 EXE、XP3 和存档不覆盖。生成结果保存在本地任务目录 `data/script-translation/jobs/<任务编号>/patches/`，可从任务中的生成记录打开。当前适配校验有效的 PSB 3 和受支持的 32 位 KiriKiri / Hxv4 加载接口（多剧本打包为单个 `RikaPatch.pak`），以及受支持的多引擎资源副本，游戏 EXE 与剧本内容均需匹配；其他版本会拒绝生成或保留原资源。更新译文后需重新生成。补丁不含翻译服务凭据，无需梨花或 AI 服务持续运行；加载器对应源码与许可见程序目录 `licenses/ScriptPatch/`。实际排版需在游戏中检查，中文字体默认启用，可选择本机系统字体，也可点击“选择字体文件”从目录导入 TTF / OTF。文件会随补丁携带，以私有字体加载到游戏进程，退出游戏后释放，不安装到系统。选择的字体需包含中文；分享带字体的补丁前请确认字体允许再分发。
 
 在线 / 本地更新会先关闭本程序目录的 MCP 连接，避免接口占用程序文件；更新后在助手中刷新 MCP。手动替换程序文件前，也可运行 `RikaTranslator.exe --stop-mcp` 关闭本目录的接口进程，随后正常退出主窗口再更新。
 
@@ -76,15 +78,17 @@ ZIP 内最外层目录为 RikaTranslator-同版本-win-x64，保留 runtime、ww
 
 | 引擎 | 第一版能力 | 限制 |
 | --- | --- | --- |
-| Unity Mono | 提供 BepInEx 5 与 XUnity.AutoTranslator 安装、连接本机翻译服务及备份恢复 | 试验适配；UI/TMP、字体和已有插件的兼容需对实际游戏验证 |
+| Unity Mono | 提供 BepInEx 5 与 XUnity.AutoTranslator 安装；已有 MelonLoader 时可尝试使用对应插件 | 试验适配；UI/TMP、字体和已有插件的兼容需对实际游戏验证 |
 | Ren’Py 7/8 | 提供独立 `.rpy` 运行时翻译适配 | 试验适配；需要可写的 `game` 目录，动态文本与字体布局需实际验证 |
 | NW.js / Flower Knight Girl Viewer | 直接读取场景对白，异步显示译文；支持缓存、暂停恢复和可卸载安装 | 本次适配场景对白；角色名、剧情选项、图片文字和其他 NW.js 布局尚未验证；0.7.6 提供固定中文界面词条 |
 | RPG Maker MV/MZ | 提供独立 JavaScript 翻译插件 | 试验适配；版本、自定义窗口和其他插件可能影响取词与回填 |
-| Unity IL2CPP x86/x64 | 提供 BepInEx 6、CoreCLR 与 XUnity.AutoTranslator IL2CPP 的匹配安装、取词桥接和恢复 | 试验适配；首次启动生成 interop，可能下载官方 Unity 基础库；不同 Unity/TMP 版本和控件仍需逐款验证 |
+| Unity IL2CPP x86/x64 | 提供 BepInEx 6、CoreCLR 与 XUnity.AutoTranslator IL2CPP 安装；已有 MelonLoader 时可尝试使用对应插件 | 试验适配；首次启动生成 interop，可能下载官方 Unity 基础库；不同 Unity/TMP 版本和控件仍需逐款验证 |
 | Unreal UE 5.7 Win64 | 固定版本 UE4SS 与独立 Lua 插件，运行时读取 UMG TextBlock / RichTextBlock，异步调用当前 OpenAI 兼容服务并回填 | 试验适配；已验证 YandereKamikakushi 的菜单和设置。自定义 Slate、图片文字、复杂绑定、其他字体或游戏仍需验证 |
 | KiriKiri、NScripter、SiglusEngine | LunaHook 12.0.1 的 32/64 位取词、选择对话通道、实时翻译浮窗；可回填通道可选内嵌 | 试验适配；实际验证 nine_new_chs.exe 的开场对白英文内嵌、浮窗和超时保留原文。其他游戏与剧情范围需逐款验证 |
 | BGI / Ethornell、YU-RIS、CatSystem2、Artemis、Malie、WillPlus、Lucifen、Silky's、CMVS、Majiro、Nitroplus、SoftPal、RealLive、AliceSoft System4、Eushully AGE、QLIE | EXE 版本信息、专用文件组合、资源文件头或尾部标记识别；x86/x64 提供 Hook 连接入口 | 识别证据显示在详情；取词、可回填通道和游戏显示仍按实际游戏验证，不以通用资源扩展名判断 |
 | Unreal 其他版本及其他可识别引擎 | 识别目录结构与部分版本、架构，显示待适配状态 | 尚未开放安装，不能据此认为已能取词或内嵌 |
+
+已有 MelonLoader 0.6.1–0.7.x 的 Unity 游戏可尝试复用加载器；梨花按 Mono 或 IL2CPP 安装对应 XUnity 插件，不安装或覆盖 MelonLoader。已有翻译插件、配置或文件冲突时会停止并提示。各版本兼容性、取词和中文字体需在具体游戏中验证；如加载器报路径错误，可尝试纯英文游戏路径。
 
 不提供 OCR。图片或视频中没有可提取文本来源的文字暂不覆盖。0.7.0 的独立浮窗显示 Galgame Hook 取得的文字；其他 Windows x86/x64 游戏也可以尝试 Hook，效果由实际通道与画面验证。
 
@@ -146,7 +150,7 @@ ZIP 内最外层目录为 RikaTranslator-同版本-win-x64，保留 runtime、ww
 
 ## 构建与验证
 
-在 Windows 上安装 .NET 10 SDK 后执行 `./build.ps1 -LooseHookSource`。发布目录为 `dist/RikaTranslator-0.9.1-win-x64`，包含主程序、独立更新程序及独立 GPL Hook 程序。DLL 保持在 `runtime`，Luna 原生组件位于 `adapters/galgame/native`。输出目录必须为空，避免遗留旧 DLL；`-FlatLayout -Version 0.5.1` 用于制作旧版本兼容的过渡发布。
+在 Windows 上安装 .NET 10 SDK 后执行 `./build.ps1 -LooseHookSource`。发布目录为 `dist/RikaTranslator-0.9.2-win-x64`，包含主程序、独立更新程序及独立 GPL Hook 程序。DLL 保持在 `runtime`，Luna 原生组件位于 `adapters/galgame/native`。输出目录必须为空，避免遗留旧 DLL；`-FlatLayout -Version 0.5.1` 用于制作旧版本兼容的过渡发布。
 
 自动化使用合成文本、模拟 OpenAI 兼容服务与临时游戏目录。另经用户许可，在 Lunar 的独立副本验证 Unity 2022.3.62f2 IL2CPP 的加载、取词和译文回传，翻译服务仅为本机模拟接口。具体画面与字体结果、验证边界见 `测试记录.md`。
 

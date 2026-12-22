@@ -57,7 +57,7 @@ const state = {
   settings: {
     enabled: true,
     theme: 'system',
-    accent: '#8063c5',
+    accent: '#7e5ec4',
     zoom: 100,
     sourceLanguage: 'auto',
     targetLanguage: 'zh-CN',
@@ -77,6 +77,7 @@ const state = {
   translationQuery: '',
   logs: { gameId: '', level: '', module: '', q: '', auto: true },
   glossaryQuery: '',
+  glossarySourceFilter: '',
   diagnostics: null,
   runtimes: {},
   dirty: false,
@@ -85,17 +86,30 @@ const state = {
 const main = document.getElementById('main');
 const navItems = [
   ['library', 'library', '游戏库'],
+  ['scripts', 'book', '剧本翻译'],
   ['ai', 'ai', 'AI 翻译'],
   ['translations', 'translate', '译文编辑器'],
   ['glossary', 'book', '游戏词表'],
   ['fonts', 'edit', '字体制作'],
-  ['scripts', 'book', '剧本翻译'],
   ['logs', 'logs', '运行日志'],
 ];
-document.getElementById('navigation').innerHTML = navItems
+const navGroups = [
+  ['核心', ['library', 'scripts']],
+  ['服务与工具', ['ai', 'translations', 'glossary', 'fonts']],
+  ['运行', ['logs']],
+];
+document.getElementById('navigation').innerHTML = navGroups
   .map(
-    ([route, img, label]) =>
-      `<a href="#${route}" class="nav-link" data-nav="${route}">${icon(img)}<span>${label}</span></a>`,
+    ([group, routes]) =>
+      `<div class="nav-caption">${esc(group)}</div>` +
+      routes
+        .map((id) => navItems.find(([r]) => r === id))
+        .filter(Boolean)
+        .map(
+          ([route, img, label]) =>
+            `<a href="#${route}" class="nav-link" data-nav="${route}">${icon(img)}<span>${label}</span></a>`,
+        )
+        .join(''),
   )
   .join('');
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
@@ -168,7 +182,8 @@ async function busy(button, work) {
   } finally {
     if (button?.isConnected) {
       button.disabled = false;
-      button.innerHTML = old;
+      if (button.id === 'global-translate-toggle' || button.dataset.action === 'theme-cycle') applyTheme();
+      else button.innerHTML = old;
     }
   }
 }
@@ -289,20 +304,59 @@ function gameOptions(value, allLabel = '全部游戏') {
     .map((g) => `<option value="${esc(g.id)}" ${g.id === value ? 'selected' : ''}>` + `${esc(g.name)}</option>`)
     .join('')}`;
 }
+function updateTopbarServicePill() {
+  const enabled = state.settings.enabled !== false;
+  const provider = providerById(state.settings.providerId);
+  const pillDot = document.getElementById('topbar-service-dot');
+  const pillText = document.getElementById('topbar-service-text');
+  const globalDot = document.getElementById('global-translate-dot');
+  const globalBtn = document.getElementById('global-translate-toggle');
+  if (pillDot && pillText) {
+    if (!enabled) {
+      pillDot.className = 'status-dot paused';
+      pillText.textContent = '翻译已暂停';
+    } else if (provider) {
+      pillDot.className = 'status-dot';
+      pillText.textContent = `当前：${provider.model || provider.name}`;
+    } else {
+      pillDot.className = 'status-dot idle';
+      pillText.textContent = '未选择服务';
+    }
+  }
+  if (globalDot && globalBtn) {
+    globalDot.className = `status-dot${enabled ? '' : ' paused'}`;
+    globalBtn.textContent = enabled ? '已开启' : '已暂停';
+    globalBtn.classList.toggle('paused', !enabled);
+  }
+}
 function applyTheme() {
   const choice = state.settings.theme || 'system';
-  document.documentElement.dataset.theme =
-    choice === 'system' ? (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') : choice;
+  const resolvedDark =
+    choice === 'system' ? matchMedia('(prefers-color-scheme:dark)').matches : choice === 'dark';
+  document.documentElement.dataset.theme = resolvedDark ? 'dark' : 'light';
   const accent = state.settings.accent;
   if (/^#[\da-f]{6}$/i.test(accent || '')) {
-    document.documentElement.style.setProperty('--accent', accent);
-    document.documentElement.style.setProperty('--accent-soft', `color-mix(in srgb,${accent} 11%,var(--surface))`);
+    const isDefaultAccent = ['#8063c5', '#7e5ec4'].includes(accent.toLowerCase());
+    if (isDefaultAccent) {
+      document.documentElement.style.removeProperty('--accent');
+      document.documentElement.style.removeProperty('--accent-soft');
+    } else {
+      const darkAccent = resolvedDark ? `color-mix(in srgb,${accent} 68%,#fff)` : accent;
+      document.documentElement.style.setProperty('--accent', darkAccent);
+      document.documentElement.style.setProperty(
+        '--accent-soft',
+        `color-mix(in srgb,${accent} ${resolvedDark ? '24%' : '11%'},var(--surface))`,
+      );
+    }
   }
   const zoom = Number(state.settings.zoom) || 100;
   document.body.style.zoom = `${Math.max(80, Math.min(130, zoom))}%`;
-  document.querySelector('[data-action="theme-cycle"]').innerHTML = icon(
-    choice === 'dark' ? 'moon' : choice === 'light' ? 'sun' : 'monitor',
-  );
+  const themeBtn = document.querySelector('[data-action="theme-cycle"]');
+  if (themeBtn) {
+    const label = choice === 'dark' ? '深紫' : choice === 'light' ? '浅紫' : resolvedDark ? '自动·深' : '自动·浅';
+    themeBtn.innerHTML = `${icon(choice === 'dark' ? 'moon' : choice === 'light' ? 'sun' : 'monitor')}<span>${label}</span>`;
+  }
+  updateTopbarServicePill();
 }
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => {
   if (state.settings.theme === 'system') applyTheme();
@@ -341,8 +395,11 @@ async function render() {
       : state.route === 'settings'
         ? '设置'
         : navItems.find(([r]) => r === state.route)?.[2] || '游戏库';
+  const topTitle = document.getElementById('topbar-title');
+  if (topTitle) topTitle.textContent = label;
   document.getElementById('breadcrumb').innerHTML =
-    `工作空间 <span>/</span> ${esc(label)}${state.gameId && currentGame() ? ` <span>/</span> ${esc(currentGame().name)}` : ''}`;
+    state.gameId && currentGame() ? `${esc(currentGame().name)}` : '数据保存在本机';
+  updateTopbarServicePill();
   document.getElementById('sidebar').classList.remove('open');
   document.getElementById('sidebar-backdrop').classList.remove('open');
   main.innerHTML = '<div class="page-loading"><span class="spinner"></span><p>正在读取本地数据…</p></div>';
@@ -427,12 +484,11 @@ function renderLibrary() {
   };
 }
 function gameCard(g, i) {
-  const colors = ['#5c83d4', '#8e72c6', '#528f8c', '#c09055', '#bd7389'],
-    tone = adapterTone(g),
+  const tone = adapterTone(g),
     list = state.view === 'list';
   const actions =
-    `<div class="game-library-actions"><button class="btn ${list ? 'small' : 'square ghost'}" data-action="launch-game" data-id="${esc(g.id)}" title="启动游戏" aria-label="启动 ${esc(g.name)}">` +
-    `${icon('play')}${list ? '启动' : ''}</button>` +
+    `<div class="game-library-actions"><button class="btn ${list ? 'small' : 'small ghost'}" data-action="launch-game" data-id="${esc(g.id)}" title="启动游戏" aria-label="启动 ${esc(g.name)}">` +
+    `${icon('play')}启动</button>` +
     `<button class="btn small ghost" data-action="remove-game" data-id="${esc(g.id)}" title="从游戏库移除" aria-label="从游戏库移除 ${esc(g.name)}">` +
     `${icon('trash')}移除</button>` +
     `</div>`;
@@ -446,12 +502,13 @@ function gameCard(g, i) {
       `${badge(adapterLabel(g), tone)}${actions}</div>`
     );
   return (
-    `<div class="game-card" data-action="game-detail" data-id="${esc(g.id)}" tabindex="0" role="link" style="--game-color:${colors[i % colors.length]}">` +
-    `<div class="game-art">${icon('game')}${badge(engineLabel(g))}</div>` +
-    `<div class="game-card-body"><h3>${esc(g.name)}</h3>` +
+    `<div class="game-card" data-action="game-detail" data-id="${esc(g.id)}" tabindex="0" role="link">` +
+    `<div class="game-card-body"><div class="game-card-head"><div class="game-card-title"><h3>${esc(g.name)}</h3>` +
+    `<p class="game-card-engine">${esc(engineLabel(g))} · ${esc(capabilityLabel(g))}</p></div>` +
+    `${badge(adapterLabel(g), tone)}</div>` +
     `<p class="path" title="${esc(g.executablePath)}">` +
     `${esc(g.executablePath)}</p>` +
-    `<div class="game-card-bottom">${badge(adapterLabel(g), tone)}${actions}</div>` +
+    `<div class="game-card-bottom">${actions}<span class="game-card-manage">管理 →</span></div>` +
     `</div></div>`
   );
 }
@@ -1252,12 +1309,30 @@ async function renderTranslations(sequence = renderSequence) {
   }, 250);
 }
 async function renderGlossary(sequence = renderSequence) {
-  const data = await api(`/api/glossary?${new URLSearchParams({ gameId: state.gameId })}`);
+  const [data, autoStatus] = await Promise.all([
+    api(`/api/glossary?${new URLSearchParams({ gameId: state.gameId })}`),
+    api(`/api/glossary/auto-extract/status?${new URLSearchParams({ gameId: state.gameId })}`).catch(() => ({
+      enabled: Boolean(state.settings.glossaryAutoExtract),
+      pendingLines: 0,
+      running: false,
+      addedTotal: 0,
+      lastMessage: '',
+      lastError: null,
+    })),
+  ]);
   if (sequence !== renderSequence) return;
   const all = listItems(data),
-    items = all.filter((t) =>
-      `${t.source} ${t.target} ${t.note}`.toLowerCase().includes(state.glossaryQuery.toLowerCase()),
-    );
+    autoCount = all.filter((t) => t.autoExtracted).length,
+    items = all.filter((t) => {
+      if (state.glossarySourceFilter === 'auto' && !t.autoExtracted) return false;
+      if (state.glossarySourceFilter === 'manual' && t.autoExtracted) return false;
+      return `${t.source} ${t.target} ${t.note}`.toLowerCase().includes(state.glossaryQuery.toLowerCase());
+    });
+  const autoEnabled = Boolean(autoStatus?.enabled ?? state.settings.glossaryAutoExtract);
+  const pendingLines = Number(autoStatus?.pendingLines) || 0;
+  const autoMeta = autoEnabled
+    ? `${autoStatus?.running ? '正在提取…' : pendingLines > 0 ? `待分析 ${pendingLines} 条` : '等待新译文'}${autoStatus?.lastError ? ` · 上次失败：${autoStatus.lastError}` : autoStatus?.lastMessage ? ` · ${autoStatus.lastMessage}` : ''}`
+    : '关闭时仅使用手动录入的词条；开启后会用当前 AI 服务在后台分批提取专有名词（会产生少量额外 API 用量）。';
   main.innerHTML =
     `${dataPageHead(
       '游戏词表',
@@ -1265,17 +1340,30 @@ async function renderGlossary(sequence = renderSequence) {
       `<button class="btn primary" data-action="add-term">` + `${icon('plus')}添加词条</button>`,
     )}<div class="search-field">` +
     `<input id="glossary-search" aria-label="搜索词条" placeholder="搜索原词、译法或备注" value="${esc(state.glossaryQuery)}">` +
-    `</div><div class="toolbar-end"><small class="muted">${all.length} 个词条</small>` +
-    `</div></div>${
+    `</div><div class="filter-select"><select id="glossary-source-filter" aria-label="筛选词条来源">` +
+    `<option value="" ${state.glossarySourceFilter === '' ? 'selected' : ''}>全部来源</option>` +
+    `<option value="manual" ${state.glossarySourceFilter === 'manual' ? 'selected' : ''}>人工添加</option>` +
+    `<option value="auto" ${state.glossarySourceFilter === 'auto' ? 'selected' : ''}>自动提取</option>` +
+    `</select></div><div class="toolbar-end"><small class="muted">${all.length} 个词条</small>` +
+    `${autoCount > 0 ? `<button class="btn small ghost" data-action="clear-auto-terms">${icon('trash')}清空自动提取 (${autoCount})</button>` : ''}` +
+    `</div></div><section class="glossary-auto-card"><div>` +
+    `<label class="glossary-auto-toggle"><input id="glossary-auto-toggle" type="checkbox" ${autoEnabled ? 'checked' : ''}>` +
+    `<span><strong>翻译时自动提取词条</strong>${badge(autoEnabled ? '已开启' : '已关闭', autoEnabled ? 'green' : '')}</span></label>` +
+    `<small class="glossary-auto-meta">${esc(autoMeta)}</small></div>` +
+    `<div class="glossary-auto-actions">` +
+    `${pendingLines > 0 && autoEnabled ? `<button class="btn small" data-action="flush-auto-terms">${icon('refresh')}立即提取 (${pendingLines})</button>` : ''}` +
+    `<button class="btn small ghost" data-action="refresh-page">${icon('refresh')}刷新</button>` +
+    `</div></section>${
       items.length
         ? `<div class="table-wrap">` +
-          `<table><thead><tr><th>原词</th><th>固定译法</th><th>所属游戏</th><th>备注</th><th>操作</th></tr></thead><tbody>${items
+          `<table><thead><tr><th>原词</th><th>固定译法</th><th>所属游戏</th><th>来源</th><th>备注</th><th>操作</th></tr></thead><tbody>${items
             .map(
               (t) =>
                 `<tr>` +
                 `<td><div class="text-cell">${esc(t.source)}</div>` +
                 `</td><td><div class="text-cell">${esc(t.target)}</div>` +
                 `</td><td><span class="muted tiny">${esc(t.gameId ? gameById(t.gameId)?.name || '已移除的游戏' : '全局词条')}</span>` +
+                `</td><td>${badge(t.autoExtracted ? '自动提取' : '人工', t.autoExtracted ? 'blue' : '')}` +
                 `</td><td><div class="text-cell muted">${esc(t.note)}</div>` +
                 `</td><td><div class="table-actions"><button class="icon-button" data-action="edit-term" data-id="${esc(t.id)}" aria-label="编辑词条" title="编辑词条">` +
                 `${icon('edit')}</button>` +
@@ -1286,21 +1374,38 @@ async function renderGlossary(sequence = renderSequence) {
             .join('')}</tbody>` +
           `</table></div>`
         : empty(
-            state.glossaryQuery ? '没有找到词条' : '为故事准备一份词表',
-            state.glossaryQuery ? '换个关键词试试。' : '添加固定译法，在后续翻译中统一人名、物品和常用术语。',
-            !state.glossaryQuery
+            state.glossaryQuery || state.glossarySourceFilter ? '没有找到词条' : '为故事准备一份词表',
+            state.glossaryQuery || state.glossarySourceFilter
+              ? '换个关键词或筛选条件试试。'
+              : autoEnabled
+                ? '已开启自动提取，翻译新对白后会陆续沉淀专有名词；也可以手动添加。'
+                : '添加固定译法，或开启上方「翻译时自动提取词条」，在后续翻译中统一人名、物品和常用术语。',
+            !state.glossaryQuery && !state.glossarySourceFilter
               ? `<button class="btn primary" data-action="add-term">` + `${icon('plus')}添加第一个词条</button>`
               : '',
             'book',
           )
     }<div class="section-gap">` +
-    `${notice('游戏词条优先于全局词条。已有缓存不会因为修改词表而自动改写，相关译文可以在编辑器中修订或删除后重新翻译。')}</div>`;
+    `${notice('游戏词条优先于全局词条，人工词条优先于自动提取词条；编辑自动提取词条会自动转为人工词条。已有缓存不会因为修改词表而自动改写，相关译文可以在编辑器中修订或删除后重新翻译。')}</div>`;
   main._glossaryItems = all;
   bindDataGame('glossary');
   document.getElementById('glossary-search').oninput = debounce((e) => {
     state.glossaryQuery = e.target.value;
     renderPreservingInput('glossary-search', () => renderGlossary());
   }, 200);
+  document.getElementById('glossary-source-filter').onchange = (e) => {
+    state.glossarySourceFilter = e.target.value;
+    renderGlossary();
+  };
+  document.getElementById('glossary-auto-toggle').onchange = async (e) => {
+    const enabled = e.target.checked;
+    try {
+      await saveSettings({ glossaryAutoExtract: enabled }, enabled ? '已开启翻译时自动提取词条' : '已关闭自动提取词条');
+    } catch (error) {
+      e.target.checked = !enabled;
+      errorToast(error);
+    }
+  };
 }
 function bindDataGame(route) {
   document.getElementById('data-game').onchange = (e) => {
@@ -2434,6 +2539,21 @@ document.addEventListener('click', async (event) => {
       await api(`/api/glossary/${encodeURIComponent(id)}`, { method: 'DELETE' });
       await renderGlossary();
       toast('词条已删除');
+    } else if (action === 'flush-auto-terms') {
+      const result = await api('/api/glossary/auto-extract/flush', {
+        method: 'POST',
+        body: { gameId: state.gameId || undefined },
+      });
+      await renderGlossary();
+      toast(result?.added > 0 ? `已自动新增 ${result.added} 个词条` : '本批未发现需要新增的词条');
+    } else if (action === 'clear-auto-terms') {
+      const scope = state.gameId ? `「${currentGame()?.name || '当前游戏'}」` : '全部游戏';
+      if (!confirm(`清空${scope}中所有自动提取的词条？人工添加或编辑过的词条会保留。`)) return;
+      const result = await api(`/api/glossary/auto-extracted?${new URLSearchParams({ gameId: state.gameId })}`, {
+        method: 'DELETE',
+      });
+      await renderGlossary();
+      toast(`已清空 ${result?.removed ?? 0} 个自动提取词条`);
     } else if (action === 'export-logs') {
       await api('/api/logs/export', { download: true });
       toast('日志已导出');

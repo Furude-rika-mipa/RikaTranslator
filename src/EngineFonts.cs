@@ -17,7 +17,7 @@ public sealed partial class EngineService
     private static bool KnownInstalledHash(InstalledFile file, string hash) => hash == file.InstalledHash || file.SupersededHashes.Contains(hash);
     private static bool HasBundledTmp(GameRecord game) => game.EngineVersion.StartsWith("2022.", StringComparison.Ordinal) && (game.TargetLanguage ?? "zh-CN").StartsWith("zh", StringComparison.OrdinalIgnoreCase);
     private static string CustomFontName(GameRecord game) => "GameTranslateToolkit-custom" + Path.GetExtension(game.Font.FileId!);
-    private static string UnityFontIni(GameRecord game, string ini)
+    private static string UnityFontIni(GameRecord game, string ini, string fontDirectory = "BepInEx/fonts/")
     {
         FontAssets.Validate(game.Engine, game.Font);
         var font = game.Font;
@@ -27,8 +27,8 @@ public sealed partial class EngineService
             return ini;
         }
         var family = font.Mode == "original" ? "" : font.Mode == "custom" ? font.Family : "Microsoft YaHei";
-        var tmp = font.Mode == "auto" && HasBundledTmp(game) ? "BepInEx/fonts/" + Unity2022Font :
-            font.Mode == "custom" && font.FileId != null ? "BepInEx/fonts/" + CustomFontName(game) : "";
+        var tmp = font.Mode == "auto" && HasBundledTmp(game) ? fontDirectory + Unity2022Font :
+            font.Mode == "custom" && font.FileId != null ? fontDirectory + CustomFontName(game) : "";
         ini = SetIni(ini, "Behaviour", "OverrideFont", family);
         ini = SetIni(ini, "Behaviour", "OverrideFontTextMeshPro", font.Mode == "custom" && font.TmpMode == "override" ? tmp : "");
         return SetIni(ini, "Behaviour", "FallbackFontTextMeshPro", font.Mode != "custom" || font.TmpMode == "fallback" ? tmp : "");
@@ -152,15 +152,17 @@ public sealed partial class EngineService
         void Add(string path, byte[] bytes) => files.Add(new(path, bytes));
         if (game.Engine == "Unity")
         {
-            const string iniPath = "BepInEx/config/AutoTranslatorConfig.ini";
+            var melon = manifest.Files.Any(f => f.RelativePath.Replace('\\', '/') == "AutoTranslator/Config.ini");
+            var iniPath = melon ? "AutoTranslator/Config.ini" : "BepInEx/config/AutoTranslatorConfig.ini";
+            var fontDirectory = melon ? "AutoTranslator/fonts/" : "BepInEx/fonts/";
             if (!manifest.Files.Any(f => f.RelativePath.Replace('\\', '/') == iniPath)) throw new InvalidOperationException("安装清单未包含 Unity 配置。");
-            Add(iniPath, Encoding.UTF8.GetBytes(UnityFontIni(game, Encoding.UTF8.GetString(ReadFileBounded(SafeTarget(manifest.Root, iniPath), 1024 * 1024)).TrimStart('\ufeff'))));
+            Add(iniPath, Encoding.UTF8.GetBytes(UnityFontIni(game, Encoding.UTF8.GetString(ReadFileBounded(SafeTarget(manifest.Root, iniPath), 1024 * 1024)).TrimStart('\ufeff'), fontDirectory)));
             if (game.Font.Mode == "auto" && HasBundledTmp(game))
             {
-                Add("BepInEx/fonts/" + Unity2022Font, Package(Unity2022Font));
-                Add("BepInEx/fonts/GameTranslateToolkitCJK-LICENSE.txt", Asset("packages/Yozai.LICENSE"));
+                Add(fontDirectory + Unity2022Font, Package(Unity2022Font));
+                Add(fontDirectory + "GameTranslateToolkitCJK-LICENSE.txt", Asset("packages/Yozai.LICENSE"));
             }
-            if (game.Font.Mode == "custom" && game.Font.FileId != null) Add("BepInEx/fonts/" + CustomFontName(game), _fonts.Read(game.Font.FileId));
+            if (game.Font.Mode == "custom" && game.Font.FileId != null) Add(fontDirectory + CustomFontName(game), _fonts.Read(game.Font.FileId));
         }
         else if (game.Engine is "RPG Maker MV" or "RPG Maker MZ")
         {

@@ -225,7 +225,7 @@ public sealed partial class TranslationService
         var glossary = data.Glossary.Where(g => (string.IsNullOrWhiteSpace(g.GameId) || g.GameId == gameId)
             && !string.IsNullOrWhiteSpace(g.Source) && text.Contains(g.Source, StringComparison.OrdinalIgnoreCase))
             .GroupBy(g => g.Source, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.OrderByDescending(g => g.GameId == gameId && !string.IsNullOrWhiteSpace(gameId)).First())
+            .Select(group => group.OrderByDescending(g => g.GameId == gameId && !string.IsNullOrWhiteSpace(gameId)).ThenBy(g => g.AutoExtracted).First())
             .OrderBy(g => g.Source, StringComparer.Ordinal).Take(200).ToList();
         var credential = _vault.Unprotect(provider.KeyEncrypted);
         var cacheKey = Hash(JsonSerializer.Serialize(new
@@ -362,6 +362,7 @@ public sealed partial class TranslationService
                         });
                     else { existing.Translation = translated; existing.UpdatedAt = now; }
                 });
+                EnqueueAutoGlossary(context.GameId, context.Input.Text, translated, context.From, context.To, context.Provider.Id);
             }
             ChangeStats(s => { s.Completed++; s.Tokens += output.Tokens ?? 0; s.LastElapsedMs = elapsed; });
             _logs.Write("Info", "translation", context.Test ? "AI 服务测试成功" : "翻译完成", context.GameId, requestId,

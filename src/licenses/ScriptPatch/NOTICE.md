@@ -19,3 +19,5 @@ Both native outputs use /MT and only Windows system libraries; no separate VC ru
 The main application's PSB writer is independently implemented in ScriptTranslation/PsbScenarioWriter.cs; existing PSB layout references retain the GARbro MIT notice. FreeMote code is not included or linked.
 
 Resource-patch format 2 adds x86/x64 launchers and a process-local, read-only file-open redirector, SJIS tunnel decoding, guarded internal conversion-table support and GDI font substitution. It loads rewritten resource copies without overwriting game files or altering licensing/authentication. Build both architectures with build-multi.ps1 (MSVC 2022 + Windows SDK); resource writers and third-party references accompany generated patches under ScriptExtraction.
+
+For matching 32-bit Siglus Scene.pck games, the loader can change a verified locale literal in process memory to correct Simplified Chinese character spacing. Unsupported layouts are left unchanged and reported in loader-status.txt.

@@ -345,7 +345,6 @@ async function drawScriptWorkspace(job) {
     <div class="actions section-gap"><button class="btn primary small" data-script="patch" data-id="${esc(job.id)}" ${locked || !job.translated || job.patchSupported === false ? 'disabled' : ''} title="${job.patchSupported === false ? '此引擎的汉化补丁尚未适配，可导出已译 JSON / TXT' : ''}">` +
     `${icon('download')}生成汉化补丁</button>` +
     `<button class="btn small" data-script="review" data-id="${esc(job.id)}" ${job.total ? '' : 'disabled'}>${icon('check')}检查译文</button>` +
-    `<button class="btn small" data-script="identical" data-id="${esc(job.id)}" ${job.translated ? '' : 'disabled'}>查找原译文相同</button>` +
     `<button class="btn small" data-script="folder" data-id="${esc(job.id)}">` +
     `${icon('folder')}打开任务文件夹</button>` +
     `<button class="btn small" data-script="export-json" data-id="${esc(job.id)}" ${job.translated ? '' : 'disabled'}>` +
@@ -460,7 +459,8 @@ async function loadScriptPage() {
             `</td><td><div class="script-text">${esc(s.source)}</div>` +
             `</td><td><div class="script-text">${esc(s.translation || '—')}</div>` +
             `${s.error ? `<small class="subtle">` + `${esc(s.error)}</small>` : ''}</td>` +
-            `<td>${badge(scriptLineStage(s.status), s.status === 'translated' ? 'green' : s.status === 'failed' ? 'red' : '')}</td>` +
+            `<td><div class="script-row-status">${badge(scriptLineStage(s.status), s.status === 'translated' ? 'green' : s.status === 'failed' ? 'red' : '')}` +
+            `${s.status === 'translated' ? `<button class="btn small ghost" type="button" data-script="edit-line" data-line-id="${esc(s.id)}" ${scriptUi.status?.busy || scriptUi.status?.external?.enabled ? 'disabled' : ''}>修改</button>` : ''}</div></td>` +
             `</tr>`,
         )
         .join('')}</tbody>` +
@@ -643,9 +643,11 @@ document.addEventListener('click', async (event) => {
     } else if (action === 'previous-page' || action === 'next-page') {
       scriptUi.page += action === 'next-page' ? 1 : -1;
       await loadScriptPage();
+    } else if (action === 'edit-line') {
+      const row = (scriptUi.rows?.items || []).find((item) => item.id === button.dataset.lineId);
+      if (row) editScriptReviewLine(id, row);
     } else if (action === 'patch') await previewScriptPatch(id);
     else if (action === 'review') showScriptReview(id, await api(`/api/script-translation/jobs/${id}/review`));
-    else if (action === 'identical') await showIdenticalTranslations(id);
     else if (action === 'patch-folder')
       await api(`/api/script-translation/jobs/${id}/patch/${button.dataset.patch}/open-folder`, { method: 'POST' });
     else if (action === 'patch-delete') confirmDeleteScriptPatch(id, button.dataset.patch, button.dataset.created);
@@ -692,7 +694,7 @@ async function drawScriptPatchOutputs(id) {
           (p) =>
             `<div class="script-patch-result"><div><small>${esc(dateText(p.createdAt))} · 已译 ${number(p.translated)} 条 · ${number(p.files)} 份资源</small>` +
             `<code>${esc(p.directory)}</code>` +
-            `<small>把整个 RikaPatch 文件夹放入游戏目录，再运行其中的 RikaPatchLauncher.exe。</small></div><span class="actions"><button class="btn small" data-script="patch-folder" data-id="${esc(id)}" data-patch="${esc(p.id)}">` +
+            `<small>${p.replace ? `将 ${esc(p.executable || '游戏 EXE')}、RikaScriptPatch.dll 和 RikaPatchData 文件夹一起放入游戏目录（替换原 EXE，原版已备份在 RikaPatchData 中），之后可直接从官方启动器或原 EXE 启动。` : '将 RikaPatchLauncher.exe 和 RikaPatchData 文件夹一起放入游戏 EXE 所在目录，再运行 RikaPatchLauncher.exe。'}</small></div><span class="actions"><button class="btn small" data-script="patch-folder" data-id="${esc(id)}" data-patch="${esc(p.id)}">` +
             `${icon('folder')}打开补丁文件夹</button>` +
             `<button class="btn small" data-script="patch-delete" data-id="${esc(id)}" data-patch="${esc(p.id)}" data-created="${esc(dateText(p.createdAt))}">` +
             `${icon('trash')}删除</button>` +
@@ -718,28 +720,20 @@ function confirmDeleteScriptPatch(id, patchId, created) {
     });
   };
 }
-async function showIdenticalTranslations(id, page = 1) {
-  const report = await api(`/api/script-translation/jobs/${id}/identical-translations?page=${page}`);
-  if (scriptUi.job === id) showScriptReview(id, report, '', true);
-}
-function showScriptReview(id, report, errorMessage = '', identical = false) {
-  const labels = { format: '控制符差异', failed: '翻译失败', long: '长句提醒', identical: '原译文相同' };
+function showScriptReview(id, report, errorMessage = '') {
+  const labels = { format: '控制符差异', failed: '翻译失败', untranslated: '疑似未翻译' };
   const preview = (value) => {
     const text = String(value || '');
     return esc(text.length > 600 ? `${text.slice(0, 600)}…` : text);
   };
   modal(
-    identical ? '查找原译文相同' : '检查译文',
+    '检查译文',
     '本地检查不会修改译文，也不会调用 AI。',
-    (identical
-      ? `<div class="script-summary"><span>原文与译文完全相同 <b>${number(report.total)}</b> 条</span></div>`
-      : `<div class="script-summary"><span>待译 <b>${number(report.pending)}</b> 条</span><span>排队或处理中 <b>${number(report.queued)}</b> 条</span>` +
-        `<span>翻译失败 <b>${number(report.failed)}</b> 条</span><span>控制符差异 <b>${number(report.invalid)}</b> 条</span>` +
-        `<span>长句提醒 <b>${number(report.longLines)}</b> 条</span></div>`) +
+    `<div class="script-summary"><span>待译 <b>${number(report.pending)}</b> 条</span><span>排队或处理中 <b>${number(report.queued)}</b> 条</span>` +
+      `<span>翻译失败 <b>${number(report.failed)}</b> 条</span><span>控制符差异 <b>${number(report.invalid)}</b> 条</span>` +
+      `<span>疑似未翻译 <b>${number(report.untranslated)}</b> 条</span></div>` +
       `${errorMessage ? `<div class="section-gap">${notice(esc(errorMessage), 'warning')}</div>` : ''}` +
-      (identical
-        ? `<p class="card-description section-gap">仅比较已完成的译文，完全一致才会列出。人名、拟声词等可能需要保留原文，请先核对。</p>`
-        : `<p class="card-description section-gap">${esc(report.message)} 最多展示 ${number(report.issueLimit)} 条问题。</p>`) +
+      `<p class="card-description section-gap">${esc(report.message)} 最多展示 ${number(report.issueLimit)} 条问题。</p>` +
       `<div class="script-review-list section-gap">${
         report.issues.length
           ? report.issues
@@ -755,7 +749,7 @@ function showScriptReview(id, report, errorMessage = '', identical = false) {
               )
               .join('')
           : '<p class="card-description">没有发现需要提示的问题。</p>'
-      }</div>${identical ? `<div class="actions section-gap"><button class="btn small" type="button" data-identical-page="${report.page - 1}" ${report.page <= 1 ? 'disabled' : ''}>上一页</button><span class="tiny subtle">第 ${number(report.page)} / ${number(report.pages)} 页</span><button class="btn small" type="button" data-identical-page="${report.page + 1}" ${report.page >= report.pages ? 'disabled' : ''}>下一页</button></div>` : ''}<div class="form-actions"><button class="btn" type="button" data-action="close-modal">关闭</button></div>`,
+      }</div><div class="form-actions"><button class="btn" type="button" data-action="close-modal">关闭</button></div>`,
     { wide: true },
   );
   document.querySelectorAll('[data-review-index]').forEach((button) => {
@@ -798,9 +792,6 @@ function showScriptReview(id, report, errorMessage = '', identical = false) {
   });
   document.querySelectorAll('[data-review-edit]').forEach((button) => {
     button.onclick = () => editScriptReviewLine(id, report.issues[Number(button.dataset.reviewEdit)]);
-  });
-  document.querySelectorAll('[data-identical-page]').forEach((button) => {
-    button.onclick = () => busy(button, () => showIdenticalTranslations(id, Number(button.dataset.identicalPage)));
   });
 }
 function editScriptReviewLine(id, item) {
@@ -850,9 +841,10 @@ async function previewScriptPatch(id) {
       `${number(plan.files)}</b>` +
       ` 份</span><span>保留原文 <b>${number(plan.remaining)}</b>` +
       ` 条</span></div>
-    <p class="card-description section-gap">检查结果：控制符差异 ${number(report.invalid)} 条 · 长句提醒 ${number(report.longLines)} 条 · 翻译失败 ${number(report.failed)} 条。长句按字符数估算，游戏内效果需要确认。</p>
+    <p class="card-description section-gap">检查结果：控制符差异 ${number(report.invalid)} 条 · 疑似未翻译 ${number(report.untranslated)} 条 · 翻译失败 ${number(report.failed)} 条。</p>
     <button class="btn small" type="button" data-patch-review>查看检查详情</button>
-    <p class="card-description section-gap">生成独立补丁文件夹，不调用 AI。复制到游戏目录后，通过补丁启动器加载；原来的资源包和存档不改动。</p>
+    <p class="card-description section-gap" id="script-patch-mode-hint">生成供个人使用的精简补丁，不调用 AI。将启动器和 RikaPatchData 文件夹一起放入游戏目录，再运行启动器；原来的资源包和存档不改动。</p>
+    ${plan.replaceSupported ? '<label class="script-pool-toggle section-gap"><input type="checkbox" name="replaceExecutable">生成替换版（直接替换游戏 EXE，可用官方 Start.exe 等启动器启动）</label>' : ''}
     <label class="script-pool-toggle section-gap"><input type="checkbox" name="chineseFont" checked>启用中文字体替换（避免中文缺字）</label>
     <label class="field section-gap">补丁字体<select name="fontFamily">${fonts
       .map(
@@ -880,6 +872,13 @@ async function previewScriptPatch(id) {
     form.querySelector('[data-patch-pick-font]').disabled = !enabled;
   }
   form.elements.chineseFont.onchange = updatePatchFontControls;
+  if (form.elements.replaceExecutable) {
+    form.elements.replaceExecutable.onchange = () => {
+      document.getElementById('script-patch-mode-hint').textContent = form.elements.replaceExecutable.checked
+        ? `替换版会生成修改过导入表的 ${plan.gameExecutable}（原版备份在 RikaPatchData 中）和 RikaScriptPatch.dll，放入游戏目录后可直接通过官方启动器启动。`
+        : '生成供个人使用的精简补丁，不调用 AI。将启动器和 RikaPatchData 文件夹一起放入游戏目录，再运行启动器；原来的资源包和存档不改动。';
+    };
+  }
   form.querySelector('[data-patch-clear-font]').onclick = () => {
     fontFile = null;
     form.elements.fontFileLabel.value = '';
@@ -923,9 +922,13 @@ async function previewScriptPatch(id) {
     await busy(form.querySelector('[type=submit]'), async () => {
       const chineseFont = form.elements.chineseFont.checked;
       const fontFamily = form.elements.fontFamily.value;
-      const options = { chineseFont, fontFamily, fontFile };
+      const replaceExecutable = !!form.elements.replaceExecutable?.checked;
+      const options = { chineseFont, fontFamily, fontFile, replaceExecutable };
       const current =
-        chineseFont === plan.chineseFont && fontFamily === plan.fontFamily && fontFile === plan.fontFile
+        chineseFont === plan.chineseFont &&
+        fontFamily === plan.fontFamily &&
+        fontFile === plan.fontFile &&
+        replaceExecutable === !!plan.replaceExecutable
           ? plan
           : await api(`/api/script-translation/jobs/${id}/patch/preview`, { method: 'POST', body: options });
       await api(`/api/script-translation/jobs/${id}/patch/generate`, {
@@ -934,7 +937,7 @@ async function previewScriptPatch(id) {
       });
       closeModal(true);
       await drawScriptPatchOutputs(id);
-      toast('汉化补丁已生成，打开文件夹查看使用说明');
+      toast('汉化补丁已生成，打开文件夹并复制到游戏目录即可');
     });
   };
 }

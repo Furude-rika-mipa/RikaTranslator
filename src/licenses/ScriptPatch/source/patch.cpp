@@ -88,10 +88,28 @@ static tTJSBinaryStream* __fastcall Stream(const ttstr& name, tjs_uint flags) {
         }
         original->Seek(position,TJS_BS_SEEK_SET);
         if (selected >= 0) {
-            auto& entry=g_entries[selected]; auto path=g_root/L"scripts"/entry.file;
-            if(rika::FileHash(path,32ull*1024*1024)!=entry.payloadHash) { rika::Status(g_root,"error:payload-changed");return original; }
+            auto& entry=g_entries[selected];
             IStream* file{};
-            if(FAILED(SHCreateStreamOnFileEx(path.c_str(),STGM_READ|STGM_SHARE_DENY_WRITE,FILE_ATTRIBUTE_NORMAL,FALSE,nullptr,&file))) return original;
+            if (entry.packed) {
+                auto pakPath = g_root / L"RikaPatch.pak";
+                if (!rika::PlainFile(pakPath) || entry.size < 8 || entry.size > 32ull * 1024 * 1024 ||
+                    rika::fs::file_size(pakPath) < entry.offset + entry.size) {
+                    rika::Status(g_root, "error:payload-changed"); return original;
+                }
+                std::ifstream pak(pakPath, std::ios::binary);
+                if (!pak) return original;
+                pak.seekg((std::streamoff)entry.offset);
+                std::vector<unsigned char> payload(entry.size);
+                if (!pak.read(reinterpret_cast<char*>(payload.data()), entry.size)) return original;
+                rika::Hash sliceHash; sliceHash.Add(payload.data(), (ULONG)payload.size());
+                if (sliceHash.Finish() != entry.payloadHash) { rika::Status(g_root, "error:payload-changed"); return original; }
+                file = SHCreateMemStream(payload.data(), entry.size);
+                if (!file) return original;
+            } else {
+                auto path=g_root/L"scripts"/entry.file;
+                if(rika::FileHash(path,32ull*1024*1024)!=entry.payloadHash) { rika::Status(g_root,"error:payload-changed");return original; }
+                if(FAILED(SHCreateStreamOnFileEx(path.c_str(),STGM_READ|STGM_SHARE_DENY_WRITE,FILE_ATTRIBUTE_NORMAL,FALSE,nullptr,&file))) return original;
+            }
             tTJSBinaryStream* patched{};
             try { patched=TVPCreateBinaryStreamAdapter(file); } catch(...) { file->Release();throw; }
             file->Release(); if(!patched)return original;

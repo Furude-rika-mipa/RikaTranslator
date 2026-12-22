@@ -21,7 +21,6 @@ public static class ScriptTranslationApi
         app.MapPost("/api/script-translation/extract", (ScriptExtractionRequest request) => service.Extract(request));
         app.MapGet("/api/script-translation/jobs/{id}", service.Status);
         app.MapGet("/api/script-translation/jobs/{id}/review", service.ReviewScript);
-        app.MapGet("/api/script-translation/jobs/{id}/identical-translations", service.FindIdenticalTranslations);
         app.MapGet("/api/script-translation/jobs/{id}/segments/{segmentId}/location", service.LocateScriptLine);
         app.MapGet("/api/script-translation/jobs/{id}/failed-selection", (string id, HttpRequest request) => service.FailedSelection(id,
             request.Query["file"], request.Query["scene"], request.Query["q"]));

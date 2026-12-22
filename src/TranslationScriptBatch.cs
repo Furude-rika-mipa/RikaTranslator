@@ -90,7 +90,12 @@ public sealed partial class TranslationService
                             From = c.From, To = c.To, ProviderId = provider.ProviderId, Model = provider.Model, CacheKey = c.CacheKey });
                 }
             });
-            foreach (var (item, index) in work.Select((w, i) => (w, i))) outputs[item.Source] = values[index];
+            foreach (var (item, index) in work.Select((w, i) => (w, i)))
+            {
+                outputs[item.Source] = values[index];
+                var c = item.Context!;
+                EnqueueAutoGlossary(gameId, item.Source, values[index], c.From, c.To, provider.ProviderId);
+            }
             if (work.Length > 1) ChangeStats(s => s.Completed += work.Length - 1);
         }
         return sources.Select(s => new ScriptTranslatedLine(s, outputs[s], provider.ProviderId, provider.Model)).ToArray();

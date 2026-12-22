@@ -5,10 +5,15 @@ namespace rika {
 struct Resource { std::wstring name; std::string source,hash; std::wstring payload; };
 inline std::wstring Lower(std::wstring s){for(auto& c:s){if(c==L'/')c=L'\\';c=towlower(c);}return s;}
 inline std::vector<Resource> Resources(const fs::path& root){
- auto file=root/L"resource-map.txt";if(!PlainFile(file)||fs::file_size(file)>1024*1024)throw std::runtime_error("resource-map");
- std::ifstream in(file,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(in)),{});
- if(bytes.size()<2||bytes.size()%2||bytes[0]!=(char)0xff||bytes[1]!=(char)0xfe)throw std::runtime_error("resource-map-encoding");
- std::wstring text((wchar_t*)(bytes.data()+2),(bytes.size()-2)/2);std::wistringstream lines(text);std::wstring line;std::vector<Resource> result;
+ auto metadata=ReadEmbeddedMetadata(root);std::wstring text;
+ if(metadata.found){text=std::move(metadata.resources);}
+ else{
+  auto file=root/L"resource-map.txt";if(!PlainFile(file)||fs::file_size(file)>1024*1024)throw std::runtime_error("resource-map");
+  std::ifstream in(file,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(in)),{});
+  if(bytes.size()<2||bytes.size()%2||bytes[0]!=(char)0xff||bytes[1]!=(char)0xfe)throw std::runtime_error("resource-map-encoding");
+  text.assign((wchar_t*)(bytes.data()+2),(bytes.size()-2)/2);
+ }
+ std::wistringstream lines(text);std::wstring line;std::vector<Resource> result;
  while(std::getline(lines,line)){
   if(!line.empty()&&line.back()==L'\r')line.pop_back();if(line.empty())continue;
   std::vector<std::wstring> parts;size_t start=0,pos;while((pos=line.find(L'|',start))!=std::wstring::npos){parts.push_back(line.substr(start,pos-start));start=pos+1;}parts.push_back(line.substr(start));
@@ -22,17 +27,36 @@ inline std::vector<Resource> Resources(const fs::path& root){
  }
  if(result.empty())throw std::runtime_error("resource-empty");return result;
 }
+inline fs::path ResourcePayloadPath(const fs::path& root,const std::wstring& payload){
+ auto direct=root/payload;
+ return PlainFile(direct)?direct:(root/L"resources"/payload);
+}
 inline std::map<WORD,wchar_t> Tunnels(const fs::path& root){
- auto file=root/L"character-map.bin";if(!PlainFile(file)||fs::file_size(file)>65536||fs::file_size(file)%4)throw std::runtime_error("character-map");
- std::ifstream in(file,std::ios::binary);std::map<WORD,wchar_t> out;WORD code,ch;
- while(in.read((char*)&code,2)&&in.read((char*)&ch,2)){
-  auto hi=code>>8,lo=code&255;if(!((hi>=0x81&&hi<0xa0)||(hi>=0xe0&&hi<=0xfc))||lo==0||lo>=64||ch<32||(ch>=0xd800&&ch<=0xdfff)||!out.emplace(code,ch).second)throw std::runtime_error("character-code");
+ auto expected=Ascii(Setting(root,L"CharacterMapSha256"));
+ if(!Hex(expected))throw std::runtime_error("character-map-hash");
+ auto metadata=ReadEmbeddedMetadata(root);
+ std::vector<unsigned char> raw;
+ if(metadata.found&&metadata.hasTunnels){
+  Hash h;if(!metadata.tunnels.empty())h.Add(metadata.tunnels.data(),(ULONG)metadata.tunnels.size());
+  if(h.Finish()!=expected)throw std::runtime_error("character-map-hash");
+  raw=std::move(metadata.tunnels);
+ }else{
+  auto file=root/L"character-map.bin";if(!PlainFile(file)||fs::file_size(file)>65536||fs::file_size(file)%4)throw std::runtime_error("character-map");
+  if(FileHash(file,65536)!=expected)throw std::runtime_error("character-map-hash");
+  std::ifstream in(file,std::ios::binary);raw.assign((std::istreambuf_iterator<char>(in)),{});
+ }
+ if(raw.size()>65536||raw.size()%4)throw std::runtime_error("character-map");
+ std::map<WORD,wchar_t> out;
+ for(size_t i=0;i<raw.size();i+=4){
+  WORD code=(WORD)(raw[i]|(raw[i+1]<<8));WORD ch=(WORD)(raw[i+2]|(raw[i+3]<<8));
+  auto hi=code>>8,lo=code&255;if(!((hi>=0x81&&hi<0xa0)||(hi>=0xe0&&hi<=0xfc))||lo==0||lo>=64||ch<32||(ch>=0xd800&&ch<=0xdfff)||!out.emplace(code,(wchar_t)ch).second)throw std::runtime_error("character-code");
  }return out;
 }
 inline void VerifyResources(const fs::path& root){
  for(auto& r:Resources(root)){
-  if(FileHash(root.parent_path()/r.name,128ull*1024*1024)!=r.source||FileHash(root/L"resources"/r.payload,128ull*1024*1024)!=r.hash)throw std::runtime_error("resource-version");
+  auto payloadPath=ResourcePayloadPath(root,r.payload);
+  if(FileHash(root.parent_path()/r.name,128ull*1024*1024)!=r.source||FileHash(payloadPath,128ull*1024*1024)!=r.hash)throw std::runtime_error("resource-version");
  }
- auto expected=Ascii(Setting(root,L"CharacterMapSha256"));if(!Hex(expected)||FileHash(root/L"character-map.bin",65536)!=expected)throw std::runtime_error("character-map-hash");Tunnels(root);
+ Tunnels(root);
 }
 }

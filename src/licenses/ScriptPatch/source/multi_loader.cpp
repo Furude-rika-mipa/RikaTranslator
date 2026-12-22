@@ -1,7 +1,29 @@
 #include "multi_common.h"
 #include "Detours/detours.h"
+#include <shellapi.h>
+// --bind-dll <input.exe> <output.exe>: write a copy of the game EXE whose import
+// table also loads RikaScriptPatch.dll from the game folder (Detours setdll method).
+// Used by Rika when generating a replacement-mode patch; the input is never modified.
+struct BindContext{BOOL added=FALSE;BOOL existing=FALSE;};
+static BOOL CALLBACK BindByway(PVOID context,LPCSTR file,LPCSTR* out){auto c=(BindContext*)context;if(!file&&!c->added){c->added=TRUE;*out="RikaScriptPatch.dll";}return TRUE;}
+static BOOL CALLBACK BindFile(PVOID context,LPCSTR original,LPCSTR file,LPCSTR* out){auto c=(BindContext*)context;if(original&&!_stricmp(original,"RikaScriptPatch.dll"))c->existing=TRUE;*out=file;return TRUE;}
+static int BindGame(const wchar_t* input,const wchar_t* output){
+ HANDLE in=CreateFileW(input,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(in==INVALID_HANDLE_VALUE)return 3;
+ PDETOUR_BINARY binary=DetourBinaryOpen(in);CloseHandle(in);if(!binary)return 4;
+ BindContext context;int result=0;
+ if(!DetourBinaryEditImports(binary,&context,BindByway,BindFile,nullptr,nullptr)||!context.added)result=5;
+ else if(context.existing)result=6;
+ else{
+  HANDLE out=CreateFileW(output,GENERIC_READ|GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(out==INVALID_HANDLE_VALUE)result=7;else{if(!DetourBinaryWrite(binary,out))result=8;CloseHandle(out);if(result)DeleteFileW(output);}
+ }
+ DetourBinaryClose(binary);return result;
+}
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
- bool verify=wcsstr(GetCommandLineW(),L"--verify-only")!=nullptr;auto root=rika::ModulePath().parent_path();
+ {int argc=0;auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+  if(argv&&argc==4&&!wcscmp(argv[1],L"--bind-dll")){int r=BindGame(argv[2],argv[3]);LocalFree(argv);return r;}
+  if(argv)LocalFree(argv);}
+ bool verify=wcsstr(GetCommandLineW(),L"--verify-only")!=nullptr;auto root=rika::LauncherDataRoot();
  try{
   if(rika::Setting(root,L"Format")!=L"2")throw std::runtime_error("config-version");
   auto name=rika::Setting(root,L"Game");if(name.empty()||name==L"."||name==L".."||name.find_first_of(L"/\\:\r\n\"<>|")!=std::wstring::npos)throw std::runtime_error("game-name");

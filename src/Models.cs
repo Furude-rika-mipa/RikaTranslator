@@ -21,6 +21,7 @@ public class AppSettings
     public bool Enabled { get; set; } = true;
     public bool PrefetchEnabled { get; set; } = true;
     public int PrefetchLines { get; set; } = 3;
+    public bool GlossaryAutoExtract { get; set; }
     public int McpBatchLines { get; set; } = 8;
     public ScriptTranslationSettings ScriptTranslation { get; set; } = new();
     public string Theme { get; set; } = "system";
@@ -196,6 +197,7 @@ public class GlossaryEntry
     public string Source { get; set; } = "";
     public string Target { get; set; } = "";
     public string Note { get; set; } = "";
+    public bool AutoExtracted { get; set; }
 }
 
 public class LogEntry

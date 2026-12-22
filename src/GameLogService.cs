@@ -125,6 +125,8 @@ public sealed class GameLogService(string dataDirectory, LogService logs)
             }
             catch (Exception ex) when (ReadError(ex)) { }
             if (result.Count == 0) result.Add(("BepInEx", Path.Combine(bep, "LogOutput.log")));
+            var melonLog = Path.Combine(game.Directory, "MelonLoader", "Latest.log");
+            if (File.Exists(melonLog)) result.Add(("MelonLoader", melonLog));
             if (_launches.TryGetValue(game.Id, out var launch) && launch.PlayerPath != null) result.Add(("Player.log", launch.PlayerPath));
             if (!string.IsNullOrWhiteSpace(game.PlayerLogPath)) result.Add(("Player.log（手动关联）", game.PlayerLogPath));
             var local = Path.Combine(game.Directory, "Player.log");
