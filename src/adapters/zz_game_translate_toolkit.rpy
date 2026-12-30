@@ -152,9 +152,54 @@ init 999 python hide:
         _gtt_text_class.per_interact = _gtt_per_interact
         _gtt_font = _gtt_settings.get("fontFile", "GameTranslateToolkit/NotoSansCJKsc-Regular.otf")
         if _gtt_settings.get("fontMode", "auto") != "original" and renpy.loadable(_gtt_font):
+            _gtt_font_group = getattr(renpy.text.font, "FontGroup", None)
+            _gtt_str_types = (str,) if sys.version_info[0] >= 3 else (basestring,)
+            _gtt_replaced = _gtt_builtins.set()
+            def _gtt_map_font(value):
+                if isinstance(value, _gtt_str_types) and value and value != _gtt_font and value not in _gtt_replaced:
+                    _gtt_replaced.add(value)
+                    for _b in (False, True):
+                        for _i in (False, True):
+                            config.font_replacement_map.setdefault((value, _b, _i), (_gtt_font, _b, _i))
+            def _gtt_patch_font_obj(obj):
+                if obj is None:
+                    return False
+                if _gtt_font_group is not None and isinstance(obj, _gtt_font_group):
+                    if isinstance(getattr(obj, "map", None), dict):
+                        _default = obj.map.get(None)
+                        if isinstance(_default, _gtt_str_types):
+                            _gtt_map_font(_default)
+                        obj.map[None] = _gtt_font
+                        return True
+                elif isinstance(obj, _gtt_str_types):
+                    _gtt_map_font(obj)
+                    return False
+                return False
+            for _gtt_gui_attr in ("text_font", "name_text_font", "interface_text_font", "button_text_font", "choice_button_text_font"):
+                try:
+                    _gtt_val = getattr(gui, _gtt_gui_attr, None)
+                    if isinstance(_gtt_val, _gtt_str_types):
+                        _gtt_map_font(_gtt_val)
+                        setattr(gui, _gtt_gui_attr, _gtt_font)
+                    else:
+                        _gtt_patch_font_obj(_gtt_val)
+                except Exception:
+                    pass
+            try:
+                for _gtt_store_key, _gtt_store_val in _gtt_builtins.list(vars(renpy.store).items()):
+                    if _gtt_font_group is not None and isinstance(_gtt_store_val, _gtt_font_group):
+                        _gtt_patch_font_obj(_gtt_store_val)
+                    elif _gtt_store_key.endswith("_font") and isinstance(_gtt_store_val, _gtt_str_types):
+                        _gtt_map_font(_gtt_store_val)
+                        setattr(renpy.store, _gtt_store_key, _gtt_font)
+            except Exception:
+                pass
             for _gtt_style in ("default", "say_dialogue", "say_label", "choice_button_text", "button_text", "label_text", "input"):
                 try:
-                    getattr(style, _gtt_style).font = _gtt_font
+                    _gtt_s = getattr(style, _gtt_style)
+                    _gtt_sf = getattr(_gtt_s, "font", None)
+                    if not _gtt_patch_font_obj(_gtt_sf):
+                        _gtt_s.font = _gtt_font
                 except Exception:
                     pass
         for _gtt_n in range(3):

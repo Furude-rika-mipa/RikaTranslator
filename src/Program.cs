@@ -78,7 +78,8 @@ internal static class Program
                 logs.RegisterSecret(game.BridgeToken);
                 var status = engines.AdapterStatus(game);
                 if (game.AdapterStatus != status) store.UpdateAsync(d => d.Games.First(g => g.Id == game.Id).AdapterStatus = status).GetAwaiter().GetResult();
-                if (game.Capability == "detection-only" || game.Engine == "Unknown")
+                if (game.Capability == "detection-only" || game.Engine == "Unknown" ||
+                    game.Engine == "Ren'Py" && (string.IsNullOrEmpty(game.EngineVersion) || !char.IsAsciiDigit(game.EngineVersion[0])))
                 {
                     try
                     {

@@ -84,13 +84,7 @@ public sealed partial class EngineService
             if (System.IO.Directory.Exists(Path.Combine(root, "renpy")) && System.IO.Directory.Exists(Path.Combine(root, "game")))
             {
                 result.Directory = root; result.Engine = "Ren'Py"; result.Backend = "Python";
-                var renpyVersion = ReadBounded(Path.Combine(root, "renpy", "__init__.py"));
-                result.EngineVersion = FindVersion(renpyVersion, @"version(?:_only)?\s*=\s*['"" ]+([\d.]+)");
-                if (result.EngineVersion.Length == 0)
-                {
-                    var tuple = Regex.Match(renpyVersion, @"version_tuple\s*=\s*(?:VersionTuple)?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)");
-                    if (tuple.Success) result.EngineVersion = string.Join(".", tuple.Groups.Cast<Group>().Skip(1).Select(g => g.Value));
-                }
+                result.EngineVersion = DetectRenpyVersion(root);
                 result.Capability = "experimental-embedded";
                 result.DetectionNotes = "发现 renpy 与 game 目录；通过 Ren'Py 官方文本替换钩子适配。";
                 result.Warnings.Add("面向 Ren'Py 7/8 Windows 发行版；关闭脚本加载、特殊打包或改写文字渲染的游戏仍需验证。");
@@ -410,7 +404,10 @@ public sealed partial class EngineService
         }
         else if (game.Engine == "Ren'Py")
         {
-            if (!string.IsNullOrEmpty(game.EngineVersion) && game.EngineVersion[0] is not ('7' or '8')) throw new InvalidOperationException("本版适配 Ren'Py 7/8，当前版本需要另行验证。");
+            var renpyVersion = DetectRenpyVersion(root);
+            if (string.IsNullOrEmpty(renpyVersion)) renpyVersion = game.EngineVersion;
+            if (!string.IsNullOrEmpty(renpyVersion) && renpyVersion[0] is >= '0' and <= '9' && renpyVersion[0] is not ('7' or '8'))
+                throw new InvalidOperationException("本版适配 Ren'Py 7/8，当前版本需要另行验证。");
             if (File.Exists(SafeTarget(root, "game/zz_game_translate_toolkit.rpyc"))) throw new InvalidOperationException("发现同名 Ren'Py 编译缓存，请先备份并处理旧适配器，避免覆盖。");
             Add("game/" + RenpyScript, Asset(RenpyScript));
             Add("game/GameTranslateToolkit/bridge.json", RenpyBridge(game, bridge, token));
@@ -939,6 +936,19 @@ public sealed partial class EngineService
             return reader.ReadUInt16() switch { 0x14c => "x86", 0x8664 => "x64", 0xaa64 => "arm64", _ => "unknown" };
         }
         catch { return "unknown"; }
+    }
+    private static string DetectRenpyVersion(string root)
+    {
+        foreach (var relative in new[] { Path.Combine("renpy", "vc_version.py"), Path.Combine("renpy", "__init__.py") })
+        {
+            var text = ReadBounded(Path.Combine(root, relative));
+            if (text.Length == 0) continue;
+            var match = FindVersion(text, @"\bversion(?:_only)?\s*=\s*['""]+(\d[\d.]*)");
+            if (match.Length > 0) return match;
+            var tuple = Regex.Match(text, @"version_tuple\s*=\s*(?:VersionTuple)?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)");
+            if (tuple.Success) return string.Join(".", tuple.Groups.Cast<Group>().Skip(1).Select(g => g.Value));
+        }
+        return "";
     }
     private static string FindVersion(string text, string pattern) { var match = Regex.Match(text, pattern); return match.Success ? match.Groups[1].Value : ""; }
     private sealed record PayloadFile(string RelativePath, byte[] Bytes);
