@@ -28,6 +28,8 @@ internal static class ScriptBatchPolicy
         var limits = settings.MultiProvider ? settings.Providers :
             [new ScriptProviderLimit(string.IsNullOrWhiteSpace(game.ProviderId) ? data.Settings.ProviderId ?? "" : game.ProviderId)];
         return limits.Select(limit => {
+            if (TranslationService.IsMcpLiveProvider(limit.ProviderId))
+                throw new InvalidOperationException("当前翻译服务为“MCP 外部助手（实时）”；剧本翻译请在上方将“执行翻译的工具”切换为“MCP 外部助手”，或改选 AI API 服务。");
             var provider = data.Providers.FirstOrDefault(p => p.Id == limit.ProviderId)
                 ?? throw new InvalidOperationException("请先为此游戏配置翻译服务。");
             if (string.IsNullOrWhiteSpace(provider.Model)) throw new InvalidOperationException("请先填写参与服务的模型名称。");

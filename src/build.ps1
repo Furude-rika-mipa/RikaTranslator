@@ -1,6 +1,6 @@
 ﻿param(
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist\RikaTranslator-0.9.3-win-x64'),
-    [string]$Version = '0.9.3',
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist\RikaTranslator-0.9.4-win-x64'),
+    [string]$Version = '0.9.4',
     [switch]$NoRestore,
     [switch]$FlatLayout,
     [switch]$LooseHookSource

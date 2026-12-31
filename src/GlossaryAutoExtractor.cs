@@ -73,6 +73,7 @@ public sealed partial class TranslationService
     {
         if (string.IsNullOrWhiteSpace(gameId) || string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(translation))
             return;
+        if (IsMcpLiveProvider(providerId)) return;
         if (source.Length > 2000 || translation.Length > 2000) return;
         if (string.Equals(source.Trim(), translation.Trim(), StringComparison.OrdinalIgnoreCase)) return;
 

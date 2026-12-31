@@ -217,25 +217,43 @@ public sealed partial class TranslationService
         }
 
         var providerId = First(input.ProviderId, game?.ProviderId, data.Settings.ProviderId);
-        var provider = data.Providers.FirstOrDefault(p => p.Id == providerId)
-            ?? throw new InvalidOperationException("请先配置并选择一个 OpenAI 兼容 AI 服务。");
-        if (string.IsNullOrWhiteSpace(provider.Model))
-            throw new InvalidOperationException("请填写模型名称；无需先获取模型列表。");
-        var endpoint = BuildEndpoint(provider.BaseUrl, models: false);
         var glossary = data.Glossary.Where(g => (string.IsNullOrWhiteSpace(g.GameId) || g.GameId == gameId)
             && !string.IsNullOrWhiteSpace(g.Source) && text.Contains(g.Source, StringComparison.OrdinalIgnoreCase))
             .GroupBy(g => g.Source, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderByDescending(g => g.GameId == gameId && !string.IsNullOrWhiteSpace(gameId)).ThenBy(g => g.AutoExtracted).First())
             .OrderBy(g => g.Source, StringComparer.Ordinal).Take(200).ToList();
-        var credential = _vault.Unprotect(provider.KeyEncrypted);
-        var cacheKey = Hash(JsonSerializer.Serialize(new
+        var manualGlossaryKey = glossary.Where(g => !g.AutoExtracted).Select(g => new { g.Source, g.Target, g.Note });
+        ProviderRecord provider;
+        Uri endpoint;
+        string cacheKey;
+        if (IsMcpLiveProvider(providerId))
         {
-            gameId, text, from, to, provider.Id, endpoint = endpoint.AbsoluteUri, provider.Model, provider.Revision,
-            credentials = Hash(credential + "\n" + CanonicalDictionary(provider.ExtraHeaders)),
-            provider.Stream, provider.Temperature, provider.MaxTokens,
-            extraBody = CanonicalDictionary(provider.ExtraBody), data.Settings.Prompt, context = game?.Context,
-            glossary = glossary.Select(g => new { g.Source, g.Target, g.Note })
-        }));
+            provider = CreateMcpLiveProviderRecord();
+            endpoint = new Uri("http://127.0.0.1/");
+            cacheKey = Hash(JsonSerializer.Serialize(new
+            {
+                gameId, text, from, to, providerId = McpLiveProviderId,
+                data.Settings.Prompt, context = game?.Context,
+                glossary = manualGlossaryKey
+            }));
+        }
+        else
+        {
+            provider = data.Providers.FirstOrDefault(p => p.Id == providerId)
+                ?? throw new InvalidOperationException("请先配置并选择一个翻译服务（或选择 MCP 外部助手）。");
+            if (string.IsNullOrWhiteSpace(provider.Model))
+                throw new InvalidOperationException("请填写模型名称；无需先获取模型列表。");
+            endpoint = BuildEndpoint(provider.BaseUrl, models: false);
+            var credential = _vault.Unprotect(provider.KeyEncrypted);
+            cacheKey = Hash(JsonSerializer.Serialize(new
+            {
+                gameId, text, from, to, provider.Id, endpoint = endpoint.AbsoluteUri, provider.Model, provider.Revision,
+                credentials = Hash(credential + "\n" + CanonicalDictionary(provider.ExtraHeaders)),
+                provider.Stream, provider.Temperature, provider.MaxTokens,
+                extraBody = CanonicalDictionary(provider.ExtraBody), data.Settings.Prompt, context = game?.Context,
+                glossary = manualGlossaryKey
+            }));
+        }
         if (useCache && !input.Force)
         {
             var entry = data.Translations.Where(t => !t.Manual && t.CacheKey == cacheKey)
@@ -312,6 +330,8 @@ public sealed partial class TranslationService
     private async Task<TranslationResult> ExecuteAsync(RequestContext context, CancellationToken ct, bool background = false, Func<bool>? demanded = null,
         bool scriptBatch = false)
     {
+        if (IsMcpLiveProvider(context.Provider.Id))
+            return await ExecuteMcpLiveAsync(context, ct, background);
         var requestId = Guid.NewGuid().ToString("N");
         var watch = Stopwatch.StartNew();
         var acquired = false;

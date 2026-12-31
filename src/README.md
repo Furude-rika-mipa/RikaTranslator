@@ -1,6 +1,8 @@
-﻿# Rika Translator（梨花翻译工具）0.9.3
+﻿# Rika Translator（梨花翻译工具）0.9.4
 
-Windows 10/11 x64 桌面工具。界面参考 XUnity Toolkit 的游戏库、侧边导航和分组卡片，支持用户自己的 OpenAI 兼容 API。当前是第一版试用构建，具体游戏兼容性需逐项验证。
+Windows 10/11 x64 桌面工具。界面参考 XUnity Toolkit 的游戏库、侧边导航和分组卡片，支持用户自己的 OpenAI 兼容 API 与本地 MCP 外部助手。当前是第一版试用构建，具体游戏兼容性需逐项验证。
+
+0.9.4 新增「MCP 外部助手（实时）」内置翻译服务：无需配置 API Key，即可让支持本地 stdio MCP 的外部 Agent 边玩边翻（全实时适配路线通用，支持 75ms 自动微批合并、预读直通、按 `CacheKey` 合并去重、`protectedTokens` 控制符校验与部分生效、自动词表提取联动）；「AI 翻译」页与顶栏新增在线监听状态与一键复制配置/监听口令。另修复自动提取词条入库后改变当句缓存键导致回滚未命中缓存的问题。
 
 0.9.3 修复 Ren'Py 8（如 8.3.x）版本号误识别为 `.` 导致无法生成适配安装计划的问题，启动时自动修正既有异常版本记录；同时强化 Ren'Py 适配器中文字体覆盖，自动兼容 `FontGroup`、`gui.*_font`、`store` 自定义字体变量并注册 `config.font_replacement_map`，在保留 `NotoEmoji` 等特定字符区间的前提下覆盖硬编码日文/外文字体。
 
@@ -152,7 +154,7 @@ ZIP 内最外层目录为 RikaTranslator-同版本-win-x64，保留 runtime、ww
 
 ## 构建与验证
 
-在 Windows 上安装 .NET 10 SDK 后执行 `./build.ps1 -LooseHookSource`。发布目录为 `dist/RikaTranslator-0.9.3-win-x64`，包含主程序、独立更新程序及独立 GPL Hook 程序。DLL 保持在 `runtime`，Luna 原生组件位于 `adapters/galgame/native`。输出目录必须为空，避免遗留旧 DLL；`-FlatLayout -Version 0.5.1` 用于制作旧版本兼容的过渡发布。
+在 Windows 上安装 .NET 10 SDK 后执行 `./build.ps1 -LooseHookSource`。发布目录为 `dist/RikaTranslator-0.9.4-win-x64`，包含主程序、独立更新程序及独立 GPL Hook 程序。DLL 保持在 `runtime`，Luna 原生组件位于 `adapters/galgame/native`。输出目录必须为空，避免遗留旧 DLL；`-FlatLayout -Version 0.5.1` 用于制作旧版本兼容的过渡发布。
 
 自动化使用合成文本、模拟 OpenAI 兼容服务与临时游戏目录。另经用户许可，在 Lunar 的独立副本验证 Unity 2022.3.62f2 IL2CPP 的加载、取词和译文回传，翻译服务仅为本机模拟接口。具体画面与字体结果、验证边界见 `测试记录.md`。
 

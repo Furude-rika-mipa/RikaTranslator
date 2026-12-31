@@ -23,12 +23,14 @@ public sealed partial class TranslationService
 
     internal static string ConfigurationStamp(AppData data, GameRecord game)
     {
-        var provider = data.Providers.FirstOrDefault(p => p.Id == First(game.ProviderId, data.Settings.ProviderId));
+        var selectedId = First(game.ProviderId, data.Settings.ProviderId);
+        var mcpLive = IsMcpLiveProvider(selectedId);
+        var provider = mcpLive ? null : data.Providers.FirstOrDefault(p => p.Id == selectedId);
         // No credentials are returned, even indirectly; revision changes when a provider is edited.
         return Hash(JsonSerializer.Serialize(new {
             game.Id, gameEnabled = game.Enabled, globalEnabled = data.Settings.Enabled, data.Settings.PrefetchEnabled,
             prefetchLines = Math.Clamp(data.Settings.PrefetchLines, 1, MaxPrefetchLines),
-            providerId = provider?.Id, provider?.Revision, provider?.Model,
+            providerId = mcpLive ? McpLiveProviderId : provider?.Id, provider?.Revision, model = mcpLive ? McpLiveModelName : provider?.Model,
             from = First(game.SourceLanguage, data.Settings.SourceLanguage), to = First(game.TargetLanguage, data.Settings.TargetLanguage),
             data.Settings.Prompt, game.Context,
             glossary = data.Glossary.Where(g => !g.AutoExtracted && (string.IsNullOrEmpty(g.GameId) || g.GameId == game.Id)),
@@ -114,6 +116,22 @@ public sealed partial class TranslationService
         {
             if (ConfigurationStamp(work[0].Context.GameId!) != configuration)
                 throw new OperationCanceledException("翻译配置已改变。", stop.Token);
+            if (IsMcpLiveProvider(work[0].Context.Provider.Id))
+            {
+                await Task.WhenAll(work.Select(async item =>
+                {
+                    try
+                    {
+                        using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, item.Cancellation);
+                        var res = await ExecuteMcpLiveAsync(item.Context, itemCts.Token, background: true);
+                        res.Configuration = configuration;
+                        item.Completion.TrySetResult(res);
+                    }
+                    catch (OperationCanceledException) { item.Completion.TrySetCanceled(); }
+                    catch { item.Completion.TrySetException(new InvalidOperationException("预读暂未完成，当前句可继续实时翻译。")); }
+                }));
+                return;
+            }
             var tag = "rika_" + Guid.NewGuid().ToString("N");
             var combined = string.Join("\n", work.Select((w, i) => $"<{tag}_{i}>{w.Context.Input.Text}</{tag}_{i}>"));
             var first = work[0].Context;

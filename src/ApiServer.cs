@@ -28,6 +28,7 @@ public static class ApiServer
         app.Lifetime.ApplicationStopping.Register(fontMaker.Dispose);
         app.Lifetime.ApplicationStopping.Register(scriptTranslation.Dispose);
         app.Lifetime.ApplicationStopping.Register(translation.StopAutoGlossary);
+        app.Lifetime.ApplicationStopping.Register(translation.StopMcpLive);
         app.Lifetime.ApplicationStarted.Register(() => _ = Task.Run(async () =>
         {
             try
@@ -64,7 +65,7 @@ public static class ApiServer
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             // UI resources change during local updates; an old script can hide new capabilities.
             context.Response.Headers.CacheControl = "no-store";
-            var mutation = bridge || externalMcp && request.Method != "GET" || (request.Path.StartsWithSegments("/api") && request.Method != "GET" && !request.Path.StartsWithSegments("/api/updates"));
+            var mutation = bridge || (externalMcp && request.Method != "GET" && !request.Path.StartsWithSegments("/mcp-translation/live/wait")) || (request.Path.StartsWithSegments("/api") && request.Method != "GET" && !request.Path.StartsWithSegments("/api/updates"));
             bool entered = false;
             try { if (mutation) { updates.EnterMutation(); entered = true; } await next(); }
             catch (OperationCanceledException) { if (!context.Response.HasStarted) { context.Response.StatusCode = 408; await context.Response.WriteAsJsonAsync(new { error = "操作已取消或请求超时。" }); } }
@@ -94,6 +95,21 @@ public static class ApiServer
         app.MapPost("/mcp-translation/tasks/{id}/submit", scriptTranslation.SubmitExternal);
         app.MapPost("/mcp-translation/tasks/{id}/renew", scriptTranslation.RenewExternal);
         app.MapPost("/mcp-translation/tasks/{id}/release", scriptTranslation.ReleaseExternal);
+        app.MapGet("/mcp-translation/live/status", () => translation.LiveMcpStatus());
+        app.MapPost("/mcp-translation/live/wait", async (JsonElement body, CancellationToken ct) =>
+            await translation.WaitLiveBatchAsync(Required(body, "clientId"), Integer(body, "waitSeconds"), Integer(body, "maxLines"), ct));
+        app.MapPost("/mcp-translation/live/submit", async (JsonElement body) =>
+            await translation.SubmitLiveBatchAsync(
+                Required(body, "clientId"),
+                Required(body, "leaseId"),
+                body.TryGetProperty("translations", out var tr) ? tr : throw new ArgumentException("缺少 translations。"),
+                body.TryGetProperty("terms", out var terms) ? terms : null));
+        app.MapPost("/mcp-translation/live/release", (JsonElement body) =>
+            translation.ReleaseLiveBatch(Required(body, "clientId"), Required(body, "leaseId")));
+        app.MapGet("/api/mcp-live/status", () => translation.LiveMcpStatus());
+        app.MapGet("/api/mcp-live/config", () => new { mcpServers = new Dictionary<string, object> {
+            ["rika_translator"] = new { command = Path.Combine(UpdatePackage.ApplicationDirectory, "RikaTranslator.exe"), args = new[] { "--mcp", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture) } }
+        } });
         app.MapGet("/api/updates/status", () => updates.Status());
         app.MapPost("/api/updates/pick", async () => new { path = await ToolkitWindow.PickUpdateAsync() });
         app.MapPost("/api/updates/inspect", async (JsonElement body, CancellationToken ct) =>
@@ -120,7 +136,7 @@ public static class ApiServer
         }
         app.MapPost("/api/updates/install", (JsonElement body, HttpContext context) => ScheduleUpdate(body, context, false));
         app.MapPost("/api/updates/restore", (JsonElement body, HttpContext context) => ScheduleUpdate(body, context, true));
-        app.MapGet("/api/bootstrap", () => { var data = store.Snapshot(); var s = translation.Stats; return new { games = data.Games.Select(PublicGame), providers = data.Providers.Select(PublicProvider), settings = data.Settings, stats = new { s.Received, s.Queued, s.InFlight, s.Completed, s.Failed, s.CacheHits, s.Tokens, s.LastElapsedMs, translationCount = data.Translations.Count }, version = Program.Version }; });
+        app.MapGet("/api/bootstrap", () => { var data = store.Snapshot(); var s = translation.Stats; return new { games = data.Games.Select(PublicGame), providers = data.Providers.Select(PublicProvider), settings = data.Settings, stats = new { s.Received, s.Queued, s.InFlight, s.Completed, s.Failed, s.CacheHits, s.Tokens, s.LastElapsedMs, translationCount = data.Translations.Count }, mcpLive = translation.LiveMcpStatus(), version = Program.Version }; });
         app.MapGet("/api/diagnostics", () => new { version = Program.Version, dataDirectory = store.DirectoryPath, logDirectory = logs.DirectoryPath, port, apiKeyStorage = "Windows DPAPI（当前 Windows 用户）", engines = new[] { new { name = "Unity Mono", status = "experimental", description = "BepInEx 5 + XUnity.AutoTranslator；具体游戏验证范围见详情" }, new { name = "Ren’Py 7/8", status = "experimental", description = "独立运行时插件，实际游戏效果待验证" }, new { name = "RPG Maker MV/MZ", status = "experimental", description = "JavaScript 插件；已验证 MZ 1.5.0 游戏副本的设置页和开场文字，其他游戏与控件待验证" }, new { name = "Unity IL2CPP", status = "experimental", description = "BepInEx 6 IL2CPP + XUnity IL2CPP；分别检查加载、取词和译文回传" }, new { name = "Unreal UE 5.7 Win64", status = "experimental", description = "UE4SS + UMG 实时翻译；已验证游戏和范围见详情" }, new { name = "Galgame / 文本 Hook", status = "experimental", description = "LunaHook 32/64 位取词 + 翻译浮窗；已验证 nine_new_chs.exe 开场对白英文内嵌，其他游戏逐一验证" }, new { name = "Unreal 其他版本 / 其他引擎", status = "detection-only", description = "目前仅识别，尚未开放对应运行时适配" } } });
         app.MapGet("/api/providers", () => store.Snapshot().Providers.Select(PublicProvider));
         app.MapPost("/api/providers", async (JsonElement body) =>
@@ -157,7 +173,7 @@ public static class ApiServer
             AppSettings? result = null;
             await store.UpdateAsync(d => {
             var settings = d.Settings;
-            if (body.TryGetProperty("providerId", out var p)) { settings.ProviderId = p.ValueKind == JsonValueKind.Null ? null : p.GetString(); if (!string.IsNullOrEmpty(settings.ProviderId)) FindProvider(settings.ProviderId); }
+            if (body.TryGetProperty("providerId", out var p)) { settings.ProviderId = p.ValueKind == JsonValueKind.Null ? null : p.GetString(); if (!string.IsNullOrEmpty(settings.ProviderId) && !TranslationService.IsMcpLiveProvider(settings.ProviderId)) FindProvider(settings.ProviderId); }
             settings.SourceLanguage = Text(body, "sourceLanguage") ?? settings.SourceLanguage;
             settings.TargetLanguage = Text(body, "targetLanguage") ?? settings.TargetLanguage;
             settings.Prompt = Text(body, "prompt") ?? settings.Prompt;
@@ -318,7 +334,7 @@ public static class ApiServer
             GameRecord? result = null;
             await store.UpdateAsync(d => {
             var game = d.Games.FirstOrDefault(g => g.Id == id) ?? throw new KeyNotFoundException("游戏记录不存在。"); game.Name = Text(body, "name") ?? game.Name;
-            if (body.TryGetProperty("providerId", out var p)) { game.ProviderId = p.ValueKind == JsonValueKind.Null || string.IsNullOrEmpty(p.GetString()) ? null : p.GetString(); if (game.ProviderId != null) FindProvider(game.ProviderId); }
+            if (body.TryGetProperty("providerId", out var p)) { game.ProviderId = p.ValueKind == JsonValueKind.Null || string.IsNullOrEmpty(p.GetString()) ? null : p.GetString(); if (game.ProviderId != null && !TranslationService.IsMcpLiveProvider(game.ProviderId)) FindProvider(game.ProviderId); }
             game.SourceLanguage = Text(body, "sourceLanguage") ?? game.SourceLanguage;
             game.TargetLanguage = Text(body, "targetLanguage") ?? game.TargetLanguage;
             game.Context = Text(body, "context") ?? game.Context;

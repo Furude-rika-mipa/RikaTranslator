@@ -66,6 +66,7 @@ const state = {
     prefetchLines: 3,
   },
   stats: {},
+  mcpLive: null,
   version: '0.7.0',
   token: '',
   route: 'library',
@@ -187,8 +188,18 @@ async function busy(button, work) {
     }
   }
 }
+const MCP_LIVE_PROVIDER_ID = 'mcp-live';
+const MCP_LIVE_PROVIDER = {
+  id: MCP_LIVE_PROVIDER_ID,
+  name: 'MCP 外部助手（实时）',
+  model: 'MCP Agent',
+  baseUrl: '本地 stdio MCP · rika_translator',
+  builtinMcp: true,
+};
+const MCP_LIVE_WAKE_PROMPT =
+  '请使用 rika_translator 开启梨花实时翻译监听：循环调用 rika_wait_live 等待游戏实时台词；收到 batch 后按术语表和 protectedTokens 立即翻译并调用 rika_submit_live 回传，收到 idle 继续等待，直到我让你停止。';
 const gameById = (id) => state.games.find((g) => g.id === id);
-const providerById = (id) => state.providers.find((p) => p.id === id);
+const providerById = (id) => (id === MCP_LIVE_PROVIDER_ID ? MCP_LIVE_PROVIDER : state.providers.find((p) => p.id === id));
 const listItems = (v) => (Array.isArray(v) ? v : v?.items || []);
 function dateText(v) {
   if (!v) return '—';
@@ -269,7 +280,8 @@ function statsCard(title, value, img, tone = '', stat = '') {
   );
 }
 function providerOptions(value, inherit = false) {
-  return `${inherit ? '<option value="">继承全局服务</option>' : '<option value="">请选择翻译服务</option>'}${state.providers
+  const mcpOption = `<option value="${MCP_LIVE_PROVIDER_ID}" ${value === MCP_LIVE_PROVIDER_ID ? 'selected' : ''}>MCP 外部助手（实时） · 当前 Agent 模型</option>`;
+  return `${inherit ? '<option value="">继承全局服务</option>' : '<option value="">请选择翻译服务</option>'}${mcpOption}${state.providers
     .map(
       (p) =>
         `<option value="${esc(p.id)}" ${p.id === value ? 'selected' : ''}>` +
@@ -315,6 +327,10 @@ function updateTopbarServicePill() {
     if (!enabled) {
       pillDot.className = 'status-dot paused';
       pillText.textContent = '翻译已暂停';
+    } else if (provider?.builtinMcp) {
+      const online = !!state.mcpLive?.listenerConnected;
+      pillDot.className = online ? 'status-dot' : 'status-dot idle';
+      pillText.textContent = online ? '当前：MCP 助手（在线）' : '当前：MCP 助手（待监听）';
     } else if (provider) {
       pillDot.className = 'status-dot';
       pillText.textContent = `当前：${provider.model || provider.name}`;
@@ -367,6 +383,7 @@ async function refreshBootstrap() {
   state.providers = data.providers || [];
   state.settings = { ...state.settings, ...data.settings };
   state.stats = data.stats || {};
+  state.mcpLive = data.mcpLive || state.mcpLive;
   state.version = data.version || '0.7.0';
   document.getElementById('version').textContent = `v${state.version}`;
   applyTheme();
@@ -1157,10 +1174,10 @@ function renderAi() {
     `${esc(state.settings.prompt)}</textarea>` +
     `<small>支持占位符 {from}、{to}。保留原文中的变量、控制符和文本标签。</small></label><div class="form-actions"><button class="btn primary" type="submit">` +
     `${icon('save')}保存提示词</button>` +
-    `</div></form></section></div><div class="subheading"><h2>翻译服务 <span class="inline-count">${state.providers.length} 个配置</span>` +
-    `</h2><small>OpenAI 兼容 Chat Completions</small></div><div class="service-grid">${state.providers.map(providerCard).join('')}<button class="provider-add" data-action="add-provider">` +
+    `</div></form></section></div><div class="subheading"><h2>翻译服务 <span class="inline-count">内置 MCP + ${state.providers.length} 个 API</span>` +
+    `</h2><small>MCP 外部助手 / OpenAI 兼容 Chat Completions</small></div><div class="service-grid">${mcpLiveProviderCard()}${state.providers.map(providerCard).join('')}<button class="provider-add" data-action="add-provider">` +
     `${icon('plus')}<span>` +
-    `添加自定义 API 服务</span></button></div><div class="section-gap">${notice('API Key 与每个服务绑定，保存在本机。测试连接、获取模型和手动试译由你主动触发；测试和试译会发送一次实际 API 请求。')}</div>`;
+    `添加自定义 API 服务</span></button></div><div class="section-gap">${notice('选择「MCP 外部助手（实时）」时无需填写 API Key：保持梨花打开，在已连接 rika_translator 的 Agent 中发送监听口令即可边玩边翻。自定义 API 服务的 Key 保存在本机。')}</div>`;
   document.getElementById('ai-settings').onsubmit = (e) => {
     e.preventDefault();
     const f = e.target,
@@ -1201,6 +1218,37 @@ function renderAi() {
   };
   markDirty('ai-settings');
   markDirty('prompt-settings');
+}
+function mcpLiveStatusText() {
+  const m = state.mcpLive || {};
+  return m.listenerConnected
+    ? `助手监听中 · 排队 ${number(m.queued || 0)} · 处理中 ${number(m.leased || 0)} · 已完成 ${number(m.completedTotal || 0)}`
+    : `等待助手调用 rika_wait_live · 已完成 ${number(m.completedTotal || 0)}`;
+}
+function mcpLiveProviderCard() {
+  const selected = state.settings.providerId === MCP_LIVE_PROVIDER_ID;
+  const online = !!state.mcpLive?.listenerConnected;
+  return (
+    `<section class="provider-card ${selected ? 'selected' : ''}"><div class="provider-top"><div class="provider-symbol">` +
+    `${icon('plug')}</div>` +
+    `<div><h3>${esc(MCP_LIVE_PROVIDER.name)}</h3>` +
+    `<p>无需梨花 API Key · 由外部 Agent 实时接单</p>` +
+    `</div><span id="mcp-live-badge">${
+      online ? badge('助手在线', 'green') : selected ? badge('待开启监听', 'orange') : badge('内置 MCP', '')
+    }</span></div>` +
+    `<p class="provider-url mono">${esc(MCP_LIVE_PROVIDER.baseUrl)}</p>` +
+    `<p class="provider-model">${icon('activity')}<span id="mcp-live-meta">` +
+    `${esc(mcpLiveStatusText())}</span></p>` +
+    `<div class="provider-actions"><button class="btn small" data-action="test-provider" data-id="${MCP_LIVE_PROVIDER_ID}">` +
+    `${icon('activity')}测试</button>` +
+    `${
+      !selected
+        ? `<button class="btn small" data-action="select-provider" data-id="${MCP_LIVE_PROVIDER_ID}">设为当前</button>`
+        : ''
+    }<button class="btn small ghost" data-action="copy-mcp-live-prompt">复制监听口令</button>` +
+    `<button class="btn small ghost" data-action="copy-mcp-config">MCP 配置</button>` +
+    `</div></section>`
+  );
 }
 function providerCard(p) {
   const selected = p.id === state.settings.providerId;
@@ -1646,6 +1694,26 @@ setInterval(async () => {
   try {
     const stats = await api('/api/stats');
     state.stats = { ...state.stats, ...stats };
+    if (
+      state.route === 'ai' ||
+      state.settings.providerId === MCP_LIVE_PROVIDER_ID ||
+      state.games.some((g) => g.providerId === MCP_LIVE_PROVIDER_ID)
+    ) {
+      const mcpLive = await api('/api/mcp-live/status');
+      state.mcpLive = mcpLive;
+      const metaEl = document.getElementById('mcp-live-meta');
+      if (metaEl) metaEl.textContent = mcpLiveStatusText();
+      const badgeEl = document.getElementById('mcp-live-badge');
+      if (badgeEl) {
+        const selected = state.settings.providerId === MCP_LIVE_PROVIDER_ID;
+        badgeEl.innerHTML = mcpLive.listenerConnected
+          ? badge('助手在线', 'green')
+          : selected
+            ? badge('待开启监听', 'orange')
+            : badge('内置 MCP', '');
+      }
+      updateTopbarServicePill();
+    }
     document.querySelectorAll('[data-stat]').forEach((el) => {
       const key = el.dataset.stat;
       el.textContent =
@@ -2458,9 +2526,27 @@ document.addEventListener('click', async (event) => {
       renderGame();
       toast('适配组件已卸载，恢复结果可查看日志');
     } else if (action === 'select-provider') await saveSettings({ providerId: id }, '当前翻译服务已切换');
-    else if (action === 'test-provider') {
+    else if (action === 'copy-mcp-config') {
+      const text = JSON.stringify(await api('/api/mcp-live/config'), null, 2);
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('MCP 配置已复制，添加到助手并刷新连接即可');
+      } catch {
+        modal('MCP 配置', '请按助手的配置方式添加 rika_translator。', `<textarea rows="12" readonly>${esc(text)}</textarea>`);
+      }
+    } else if (action === 'copy-mcp-live-prompt') {
+      try {
+        await navigator.clipboard.writeText(MCP_LIVE_WAKE_PROMPT);
+        toast('实时监听口令已复制，粘贴给已连接 MCP 的 Agent 即可开启');
+      } catch {
+        modal('实时监听口令', '复制下面这句话发送给已连接 rika_translator 的助手：', `<textarea rows="5" readonly>${esc(MCP_LIVE_WAKE_PROMPT)}</textarea>`);
+      }
+    } else if (action === 'test-provider') {
       const p = providerById(id);
-      if (!confirm(`测试「${p?.name || '此服务'}」将发送一次实际翻译请求，可能产生 API 费用。继续？`)) return;
+      const confirmMsg = p?.builtinMcp
+        ? '测试「MCP 外部助手（实时）」将向当前在线监听的 MCP 助手发送一条试译文本（最长等待 25 秒）。请确认已在助手中开启实时监听。继续？'
+        : `测试「${p?.name || '此服务'}」将发送一次实际翻译请求，可能产生 API 费用。继续？`;
+      if (!confirm(confirmMsg)) return;
       const result = await api(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST', body: {} });
       modal(
         '连接测试结果',
